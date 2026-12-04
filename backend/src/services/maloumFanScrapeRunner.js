@@ -3,7 +3,15 @@ const pool = require('../db/pool');
 const { decryptJson, decryptSecret } = require('./crypto');
 const { decryptAccessToken } = require('./maloumAuthTokens');
 const maloumClient = require('./maloumClient');
+const { scheduleSentArchive } = require('./fanChatArchive');
 const { startHeartbeat, noteTickFailure } = require('./opsEvents');
+const {
+  introPresetFromJob,
+  introIsSendable,
+  introAction,
+  classifyIntroFailure,
+  messageIdFromSendResult,
+} = require('./maloumFanScrapeIntro');
 
 const COMMENT_DELAY_MS = 1200;
 const STEP_DELAY_MS = 350;
@@ -464,6 +472,7 @@ async function loadJobRow(motherCreatorId) {
 
 function rowToJob(row) {
   if (!row) return null;
+  const intro = introPresetFromJob(row);
   return {
     id: row.id,
     motherCreatorId: row.motherCreatorId,
@@ -477,7 +486,10 @@ function rowToJob(row) {
     distributeToAllCreators: Boolean(row.distributeToAllCreators),
     distributeListName: row.distributeListName || 'Fan Scrape',
     importFanIds: Array.isArray(row.importFanIds) ? row.importFanIds : [],
-    messageText: row.messageText || '',
+    messageText: intro.text,
+    introEnabled: intro.enabled,
+    introMedia: intro.media,
+    priceNet: intro.priceNet,
     targetCreatorIds: Array.isArray(row.targetCreatorIds)
       ? row.targetCreatorIds
       : [],
@@ -578,22 +590,23 @@ async function assertStillRunning(motherCreatorId, generation) {
   }
 }
 
-async function fanExists(motherCreatorId, fanId) {
+async function loadFanIntro(creatorId, fanId) {
   const result = await pool.query(
-    `SELECT 1 FROM maloum_fan_scrape_fans
+    `SELECT "chatId", "introStatus", "introAttempts"
+     FROM maloum_fan_scrape_fans
      WHERE "motherCreatorId" = $1 AND "fanId" = $2
      LIMIT 1`,
-    [motherCreatorId, fanId]
+    [creatorId, fanId]
   );
-  return result.rows.length > 0;
+  return result.rows[0] || null;
 }
 
 async function upsertFan(motherCreatorId, payload) {
   await pool.query(
     `INSERT INTO maloum_fan_scrape_fans (
        id, "motherCreatorId", "fanId", "chatId", username,
-       "sourceCreatorUsername", "sourcePostId", "listId"
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       "sourceCreatorUsername", "sourcePostId", "listId", "introStatus"
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
      ON CONFLICT ("motherCreatorId", "fanId") DO UPDATE SET
        "chatId" = COALESCE(EXCLUDED."chatId", maloum_fan_scrape_fans."chatId"),
        username = COALESCE(EXCLUDED.username, maloum_fan_scrape_fans.username),
@@ -606,6 +619,10 @@ async function upsertFan(motherCreatorId, payload) {
          maloum_fan_scrape_fans."sourcePostId"
        ),
        "listId" = COALESCE(EXCLUDED."listId", maloum_fan_scrape_fans."listId"),
+       "introStatus" = COALESCE(
+         maloum_fan_scrape_fans."introStatus",
+         EXCLUDED."introStatus"
+       ),
        "scrapedAt" = NOW()`,
     [
       randomUUID(),
@@ -616,8 +633,247 @@ async function upsertFan(motherCreatorId, payload) {
       payload.sourceCreatorUsername || null,
       payload.sourcePostId || null,
       payload.listId || null,
+      payload.introStatus || null,
     ]
   );
+}
+
+/** @type {Map<string, Map<string, object>>} */
+const runIntroCaches = new Map();
+
+function introCacheFor(motherCreatorId) {
+  let cache = runIntroCaches.get(motherCreatorId);
+  if (!cache) {
+    cache = new Map();
+    runIntroCaches.set(motherCreatorId, cache);
+  }
+  return cache;
+}
+
+function seedIntroPreset(job) {
+  if (!job?.motherCreatorId) return;
+  introCacheFor(job.motherCreatorId).set(
+    job.motherCreatorId,
+    introPresetFromJob(job)
+  );
+}
+
+async function loadIntroPreset(creatorId, cache, knownJob) {
+  if (cache.has(creatorId)) return cache.get(creatorId);
+  if (knownJob && knownJob.motherCreatorId === creatorId) {
+    const preset = introPresetFromJob(knownJob);
+    cache.set(creatorId, preset);
+    return preset;
+  }
+  const result = await pool.query(
+    `SELECT "introEnabled", "messageText", "introMedia", "priceNet"
+     FROM maloum_fan_scrape_jobs
+     WHERE "motherCreatorId" = $1`,
+    [creatorId]
+  );
+  const preset = introPresetFromJob(result.rows[0] || null);
+  cache.set(creatorId, preset);
+  return preset;
+}
+
+async function updateIntro(creatorId, fanId, { status, messageId, error, attempts }) {
+  await pool.query(
+    `UPDATE maloum_fan_scrape_fans
+     SET "introStatus" = $3,
+         "introMessageId" = COALESCE($4, "introMessageId"),
+         "introError" = $5,
+         "introAttempts" = $6
+     WHERE "motherCreatorId" = $1 AND "fanId" = $2`,
+    [creatorId, fanId, status, messageId || null, error || null, attempts]
+  );
+}
+
+async function recordIntroVaultSent(creatorId, fanId, chatId, media) {
+  for (const item of media) {
+    if (!item?.mediaId) continue;
+    await pool.query(
+      `INSERT INTO maloum_vault_sent (
+         "creatorId", "fanId", "chatId", "uploadId", "sentByUserId", "sentAt"
+       ) VALUES ($1, $2, $3, $4, NULL, NOW())
+       ON CONFLICT ("creatorId", "fanId", "uploadId") DO UPDATE SET
+         "chatId" = COALESCE(EXCLUDED."chatId", maloum_vault_sent."chatId"),
+         "sentAt" = maloum_vault_sent."sentAt"`,
+      [creatorId, fanId, chatId || null, item.mediaId]
+    );
+  }
+}
+
+async function deliverIntro(recipient, fanId, chatId, username, preset, attemptsSoFar) {
+  const nextAttempts = (Number(attemptsSoFar) || 0) + 1;
+  if (!chatId) {
+    const failure = classifyIntroFailure(
+      { status: 400, message: 'No chat opened' },
+      nextAttempts
+    );
+    await updateIntro(recipient.id, fanId, {
+      status: 'failed',
+      messageId: null,
+      error: 'No chat opened',
+      attempts: failure.attempts,
+    });
+    return { ok: false, error: 'No chat opened' };
+  }
+
+  await updateIntro(recipient.id, fanId, {
+    status: 'pending',
+    messageId: null,
+    error: null,
+    attempts: nextAttempts,
+  });
+
+  try {
+    const sent =
+      preset.media.length > 0
+        ? await withAuthRetry(recipient, () =>
+            maloumClient.sendMedia(recipient, chatId, {
+              media: preset.media,
+              text: preset.text,
+              priceNet: preset.priceNet,
+            })
+          )
+        : await withAuthRetry(recipient, () =>
+            maloumClient.sendText(recipient, chatId, { text: preset.text })
+          );
+    const messageId = messageIdFromSendResult(sent);
+    await updateIntro(recipient.id, fanId, {
+      status: 'sent',
+      messageId,
+      error: null,
+      attempts: nextAttempts,
+    });
+    if (preset.media.length > 0) {
+      try {
+        await recordIntroVaultSent(recipient.id, fanId, chatId, preset.media);
+      } catch (err) {
+        console.warn(
+          `[fan-scrape] vault sent record failed creator=${recipient.id}`,
+          err?.message || err
+        );
+      }
+    }
+    if (messageId) {
+      const priceNet = preset.priceNet > 0 ? preset.priceNet : null;
+      try {
+        scheduleSentArchive({
+          creatorId: recipient.id,
+          platform: 'maloum',
+          platformChatId: chatId,
+          platformFanId: fanId,
+          fanUsername: username,
+          providerUserId: recipient.providerUserId,
+          rawMessage: {
+            _id: messageId,
+            senderId: recipient.providerUserId,
+            sentAt: new Date().toISOString(),
+            content: {
+              text: preset.text,
+              media: preset.media,
+              priceNet: priceNet || undefined,
+            },
+          },
+          priceNet,
+          currency: 'EUR',
+        });
+      } catch (err) {
+        console.warn(
+          `[fan-scrape] intro archive failed creator=${recipient.id}`,
+          err?.message || err
+        );
+      }
+    }
+    return { ok: true, messageId };
+  } catch (err) {
+    if (err?.code === 'ABORTED') throw err;
+    const failure = classifyIntroFailure(err, nextAttempts);
+    const reason = err?.message || 'Intro failed';
+    await updateIntro(recipient.id, fanId, {
+      status: 'failed',
+      messageId: null,
+      error: reason,
+      attempts: failure.attempts,
+    });
+    return { ok: false, error: reason };
+  }
+}
+
+async function placeFanOnList(
+  recipient,
+  fanId,
+  username,
+  listId,
+  sourceCreatorUsername,
+  sourcePostId,
+  preset
+) {
+  const existing = await loadFanIntro(recipient.id, fanId);
+  const action = introAction(existing, preset);
+
+  if (existing && action !== 'retry') {
+    return { added: false, skipped: true, outcome: 'SKIPPED - ALREADY ADDED' };
+  }
+
+  if (existing && action === 'retry') {
+    let chatId = existing.chatId || null;
+    if (!chatId) {
+      chatId = await withAuthRetry(recipient, async () => {
+        const chat = await maloumClient.createChat(recipient, fanId);
+        return chat?._id || null;
+      });
+      if (chatId) {
+        await pool.query(
+          `UPDATE maloum_fan_scrape_fans
+           SET "chatId" = $3
+           WHERE "motherCreatorId" = $1 AND "fanId" = $2`,
+          [recipient.id, fanId, chatId]
+        );
+      }
+    }
+    const result = await deliverIntro(
+      recipient,
+      fanId,
+      chatId,
+      username,
+      preset,
+      existing.introAttempts
+    );
+    return {
+      added: false,
+      skipped: false,
+      retried: true,
+      outcome: result.ok ? 'INTRO SENT' : `INTRO FAILED - ${result.error}`,
+      error: result.ok ? null : result.error,
+    };
+  }
+
+  const introStatus = introIsSendable(preset) ? 'pending' : 'skipped';
+  const chatId = await withAuthRetry(recipient, () =>
+    addFanToCreatorList(
+      recipient,
+      fanId,
+      username,
+      listId,
+      sourceCreatorUsername,
+      sourcePostId,
+      introStatus
+    )
+  );
+  if (!introIsSendable(preset)) {
+    return { added: true, skipped: false, outcome: 'ADDED TO THE LIST' };
+  }
+  const result = await deliverIntro(recipient, fanId, chatId, username, preset, 0);
+  return {
+    added: true,
+    skipped: false,
+    outcome: result.ok
+      ? 'ADDED TO THE LIST · INTRO SENT'
+      : `ADDED TO THE LIST · INTRO FAILED - ${result.error}`,
+    error: result.ok ? null : result.error,
+  };
 }
 
 async function listMaloumCreatorIds(excludeId) {
@@ -668,7 +924,8 @@ async function addFanToCreatorList(
   username,
   listId,
   sourceCreatorUsername,
-  sourcePostId
+  sourcePostId,
+  introStatus
 ) {
   const chat = await maloumClient.createChat(recipient, fanId);
   const chatId = chat?._id || null;
@@ -685,6 +942,7 @@ async function addFanToCreatorList(
     sourceCreatorUsername,
     sourcePostId,
     listId,
+    introStatus: introStatus || null,
   });
   return chatId;
 }
@@ -710,8 +968,15 @@ async function distributeFanToOthers(
   for (const recipientId of otherIds) {
     await assertStillRunning(motherCreatorId, generation);
     const label = formatFanLabel(fan.username, fanId);
-    if (await fanExists(recipientId, fanId)) {
+    const preset = await loadIntroPreset(
+      recipientId,
+      introCacheFor(motherCreatorId),
+      null
+    );
+    const existing = await loadFanIntro(recipientId, fanId);
+    if (existing && introAction(existing, preset) !== 'retry') {
       cp = logFanToCheckpoint(cp, '-', label, 'SKIPPED - ALREADY ADDED');
+      await sleep(STEP_DELAY_MS);
       continue;
     }
     try {
@@ -722,16 +987,26 @@ async function distributeFanToOthers(
         cp = logFanToCheckpoint(cp, '-', label, 'FAILED - Missing distribute list');
         continue;
       }
-      await addFanToCreatorList(
+      const placed = await placeFanOnList(
         recipient,
         fanId,
         fan.username || null,
         listId,
         sourceCreatorUsername,
-        sourcePostId
+        sourcePostId,
+        preset
       );
-      distributedFans += 1;
-      cp = logFanToCheckpoint(cp, '+', label, 'ADDED TO THE LIST');
+      if (placed.skipped) {
+        cp = logFanToCheckpoint(cp, '-', label, placed.outcome);
+      } else {
+        if (placed.added) distributedFans += 1;
+        cp = logFanToCheckpoint(
+          { ...cp, lastError: placed.error || null },
+          placed.error ? '-' : '+',
+          label,
+          placed.outcome
+        );
+      }
     } catch (err) {
       if (err?.code === 'ABORTED') throw err;
       distributeFailed += 1;
@@ -911,7 +1186,7 @@ async function ensureCreatorPosts(creator, motherCreatorId, username, postsLimit
   return cp;
 }
 
-async function processFan(creator, motherCreatorId, listId, fan, sourceCreatorUsername, sourcePostId, cp) {
+async function processFan(creator, motherCreatorId, listId, fan, sourceCreatorUsername, sourcePostId, cp, job) {
   const fanId = fan?._id;
   const label = formatFanLabel(fan?.username, fanId);
   if (!fanId) {
@@ -931,35 +1206,46 @@ async function processFan(creator, motherCreatorId, listId, fan, sourceCreatorUs
     );
   }
 
-  if (await fanExists(motherCreatorId, fanId)) {
-    return logFanToCheckpoint(
-      { ...cp, skippedFans: cp.skippedFans + 1 },
-      '-',
-      label,
-      'SKIPPED - ALREADY ADDED'
-    );
-  }
-
   try {
-    await withAuthRetry(creator, () =>
-      addFanToCreatorList(
-        creator,
-        fanId,
-        fan.username || null,
-        listId,
-        sourceCreatorUsername,
-        sourcePostId
-      )
+    const preset = await loadIntroPreset(
+      motherCreatorId,
+      introCacheFor(motherCreatorId),
+      job
     );
+    const placed = await placeFanOnList(
+      creator,
+      fanId,
+      fan.username || null,
+      listId,
+      sourceCreatorUsername,
+      sourcePostId,
+      preset
+    );
+    if (placed.skipped) {
+      return logFanToCheckpoint(
+        { ...cp, skippedFans: cp.skippedFans + 1 },
+        '-',
+        label,
+        placed.outcome
+      );
+    }
+    if (placed.retried) {
+      return logFanToCheckpoint(
+        { ...cp, lastError: placed.error || null },
+        placed.error ? '-' : '+',
+        label,
+        placed.outcome
+      );
+    }
     return logFanToCheckpoint(
       {
         ...cp,
         processedFans: cp.processedFans + 1,
-        lastError: null,
+        lastError: placed.error || null,
       },
       '+',
       label,
-      'ADDED TO THE LIST'
+      placed.outcome
     );
   } catch (err) {
     if (err?.code === 'ABORTED') throw err;
@@ -1039,6 +1325,7 @@ async function runImportToLists(motherCreatorId, job, generation) {
   }
 
   const listMap = normalizeTargetCreatorListIds(job.targetCreatorListIds);
+  seedIntroPreset(job);
   let cp = normalizeCheckpoint(job.checkpoint);
   const cache = { ...(cp.distributeListCache || {}) };
   // Mother always uses the explicitly selected list.
@@ -1062,7 +1349,13 @@ async function runImportToLists(motherCreatorId, job, generation) {
       await saveCheckpoint(motherCreatorId, cp, 'running');
 
       const label = formatFanLabel(null, fanId);
-      if (await fanExists(recipientId, fanId)) {
+      const preset = await loadIntroPreset(
+        recipientId,
+        introCacheFor(motherCreatorId),
+        recipientId === motherCreatorId ? job : null
+      );
+      const existing = await loadFanIntro(recipientId, fanId);
+      if (existing && introAction(existing, preset) !== 'retry') {
         cp = logFanToCheckpoint(
           { ...cp, skippedFans: cp.skippedFans + 1 },
           '-',
@@ -1085,30 +1378,51 @@ async function runImportToLists(motherCreatorId, job, generation) {
           if (!listId) {
             throw new Error('Select a list for each selected creator');
           }
-          await addFanToCreatorList(
+          const placed = await placeFanOnList(
             recipient,
             fanId,
             null,
             listId,
             'import_ids',
-            null
+            null,
+            preset
           );
-          cp = logFanToCheckpoint(
-            {
-              ...cp,
-              processedFans: cp.processedFans + 1,
-              distributeListCache: cache,
-              lastError: null,
-            },
-            '+',
-            label,
-            'ADDED TO THE LIST'
-          );
-          if (recipientId !== motherCreatorId) {
-            cp = {
-              ...cp,
-              distributedFans: (cp.distributedFans || 0) + 1,
-            };
+          if (placed.skipped) {
+            cp = logFanToCheckpoint(
+              { ...cp, skippedFans: cp.skippedFans + 1 },
+              '-',
+              label,
+              placed.outcome
+            );
+          } else if (placed.retried) {
+            cp = logFanToCheckpoint(
+              {
+                ...cp,
+                distributeListCache: cache,
+                lastError: placed.error || null,
+              },
+              placed.error ? '-' : '+',
+              label,
+              placed.outcome
+            );
+          } else {
+            cp = logFanToCheckpoint(
+              {
+                ...cp,
+                processedFans: cp.processedFans + 1,
+                distributeListCache: cache,
+                lastError: placed.error || null,
+              },
+              '+',
+              label,
+              placed.outcome
+            );
+            if (placed.added && recipientId !== motherCreatorId) {
+              cp = {
+                ...cp,
+                distributedFans: (cp.distributedFans || 0) + 1,
+              };
+            }
           }
         } catch (err) {
           if (err?.code === 'ABORTED') throw err;
@@ -1158,6 +1472,7 @@ async function runImportToLists(motherCreatorId, job, generation) {
 }
 
 async function runListScrape(motherCreatorId, job, generation) {
+  seedIntroPreset(job);
   const creator = await loadMaloumCreator(motherCreatorId);
   if (!job.targetListId) {
     await saveCheckpoint(
@@ -1288,7 +1603,8 @@ async function runListScrape(motherCreatorId, job, generation) {
             comment?.user,
             username,
             postId,
-            cp
+            cp,
+            job
           );
           if (job.distributeToAllCreators && cp.processedFans > before) {
             cp = await distributeFanToOthers(
@@ -1433,6 +1749,7 @@ async function runJob(motherCreatorId, generation) {
     }
   } finally {
     checkpointSaveState.delete(motherCreatorId);
+    runIntroCaches.delete(motherCreatorId);
     const active = activeRuns.get(motherCreatorId);
     if (active && active.generation === generation) {
       activeRuns.delete(motherCreatorId);

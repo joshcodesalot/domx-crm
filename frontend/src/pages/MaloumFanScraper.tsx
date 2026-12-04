@@ -2,12 +2,15 @@ import { WorkspaceDrawer, WorkspaceDrawerButton } from '@/components/WorkspaceDr
 import AppShell from '@/components/AppShell';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Image as ImageIcon,
   Loader2,
   Pause,
   Play,
   Plus,
   RefreshCw,
   UserSearch,
+  Video,
+  X,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import CreatorAvatar from '@/components/CreatorAvatar';
@@ -15,11 +18,15 @@ import FanScrapeActivityLog from '@/components/FanScrapeActivityLog';
 import maloumIcon from '@/assets/maloum_icon.png';
 import { useToast } from '@/context/ToastContext';
 import { useDocumentVisible } from '@/hooks/useDocumentVisible';
+import { vaultThumbUrl, vaultUploadId } from '@/components/maloum/MaloumChatPanels';
 import {
   createMaloumChatList,
   getCreators,
   getMaloumFanScrapeJob,
+  listAllMaloumVaultFolders,
   listMaloumChatLists,
+  listMaloumVaultMedia,
+  maloumMediaUrl,
   startMaloumFanScrapeJob,
   stopMaloumFanScrapeJob,
   updateMaloumFanScrapeJob,
@@ -28,6 +35,9 @@ import {
   type MaloumFanScrapeCheckpoint,
   type MaloumFanScrapeJob,
   type MaloumFanScrapeSourceMode,
+  type MaloumIntroMediaItem,
+  type MaloumVaultFolder,
+  type MaloumVaultMediaItem,
 } from '@/lib/api';
 
 const POLL_MS = 2000;
@@ -77,6 +87,23 @@ function emptyCheckpoint(): MaloumFanScrapeCheckpoint {
     statusMessage: null,
     recentLogs: [],
   };
+}
+
+function introMediaFromVaultItem(item: MaloumVaultMediaItem): MaloumIntroMediaItem | null {
+  const mediaId = vaultUploadId(item);
+  if (!mediaId) return null;
+  const width = item.media?.width;
+  const height = item.media?.height;
+  return {
+    mediaId,
+    type: item.media?.type || 'picture',
+    ...(typeof width === 'number' ? { width } : {}),
+    ...(typeof height === 'number' ? { height } : {}),
+  };
+}
+
+function isVideoIntro(type?: string) {
+  return String(type || '').toLowerCase().includes('video');
 }
 
 function parseMaloumImportIds(text: string): string[] {
@@ -141,6 +168,17 @@ export default function MaloumFanScraper() {
   >({});
   const [savingConfig, setSavingConfig] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+  const [introEnabled, setIntroEnabled] = useState(false);
+  const [messageText, setMessageText] = useState('');
+  const [priceNet, setPriceNet] = useState('0');
+  const [introMedia, setIntroMedia] = useState<MaloumIntroMediaItem[]>([]);
+  const [vaultOpen, setVaultOpen] = useState(false);
+  const [vaultFolders, setVaultFolders] = useState<MaloumVaultFolder[]>([]);
+  const [vaultFolderId, setVaultFolderId] = useState<string | null>(null);
+  const [vaultItems, setVaultItems] = useState<MaloumVaultMediaItem[]>([]);
+  const [vaultNext, setVaultNext] = useState<number | null>(null);
+  const [vaultFoldersLoading, setVaultFoldersLoading] = useState(false);
+  const [vaultLoading, setVaultLoading] = useState(false);
 
   const selectedCreator = useMemo(
     () => creators.find((c) => c.id === selectedCreatorId) || null,
@@ -201,6 +239,14 @@ export default function MaloumFanScraper() {
         (result.job.targetCreatorIds || []).filter((id) => id !== creatorId)
       );
       setTargetCreatorListIds(result.job.targetCreatorListIds || {});
+      setIntroEnabled(Boolean(result.job.introEnabled));
+      setMessageText(result.job.messageText || '');
+      setIntroMedia(result.job.introMedia || []);
+      setPriceNet(
+        result.job.priceNet != null && Number.isFinite(Number(result.job.priceNet))
+          ? String(result.job.priceNet)
+          : '0'
+      );
       if (result.job.checkpoint?.lastError && result.job.status === 'failed') {
         setJobError(result.job.checkpoint.lastError);
       }
@@ -334,6 +380,10 @@ export default function MaloumFanScraper() {
               : [],
           targetCreatorIds,
           targetCreatorListIds,
+          introEnabled,
+          messageText,
+          introMedia,
+          priceNet: Number(priceNet) || 0,
           resetCheckpoint: extra?.resetCheckpoint,
         });
         setJob(result.job);
@@ -359,9 +409,82 @@ export default function MaloumFanScraper() {
       importFanIdsText,
       targetCreatorIds,
       targetCreatorListIds,
+      introEnabled,
+      messageText,
+      introMedia,
+      priceNet,
       toast,
     ]
   );
+
+  useEffect(() => {
+    setVaultOpen(false);
+    setVaultFolders([]);
+    setVaultFolderId(null);
+    setVaultItems([]);
+    setVaultNext(null);
+  }, [selectedCreatorId]);
+
+  const loadVaultFolders = useCallback(async () => {
+    if (!selectedCreatorId) return;
+    setVaultFoldersLoading(true);
+    try {
+      const result = await listAllMaloumVaultFolders(selectedCreatorId);
+      setVaultFolders(result.folders || []);
+      setVaultFolderId((current) => current || result.folders?.[0]?._id || null);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load vault');
+    } finally {
+      setVaultFoldersLoading(false);
+    }
+  }, [selectedCreatorId, toast]);
+
+  const loadVaultMedia = useCallback(
+    async (folderId: string, opts?: { append?: boolean; next?: number | null }) => {
+      if (!selectedCreatorId) return;
+      const append = Boolean(opts?.append);
+      setVaultLoading(true);
+      try {
+        const result = await listMaloumVaultMedia(selectedCreatorId, folderId, {
+          limit: 40,
+          next: append ? opts?.next ?? undefined : undefined,
+        });
+        setVaultItems((prev) =>
+          append ? [...prev, ...(result.items || [])] : result.items || []
+        );
+        setVaultNext(result.next);
+      } catch (err) {
+        if (!append) setVaultItems([]);
+        toast.error(err instanceof Error ? err.message : 'Failed to load vault media');
+      } finally {
+        setVaultLoading(false);
+      }
+    },
+    [selectedCreatorId, toast]
+  );
+
+  useEffect(() => {
+    if (!vaultOpen || !vaultFolderId) return;
+    void loadVaultMedia(vaultFolderId);
+  }, [vaultOpen, vaultFolderId, loadVaultMedia]);
+
+  const toggleIntroMedia = useCallback((item: MaloumVaultMediaItem) => {
+    const next = introMediaFromVaultItem(item);
+    if (!next) {
+      toast.error('Selected vault item is missing an upload id');
+      return;
+    }
+    const alreadySelected = introMedia.some((entry) => entry.mediaId === next.mediaId);
+    if (!alreadySelected && introMedia.length >= 20) {
+      toast.error('Intro can include up to 20 vault items');
+      return;
+    }
+    setIntroMedia((prev) =>
+      alreadySelected
+        ? prev.filter((entry) => entry.mediaId !== next.mediaId)
+        : [...prev, next]
+    );
+  }, [introMedia, toast]);
 
   const selectList = useCallback(
     async (list: MaloumChatListItem) => {
@@ -692,7 +815,8 @@ export default function MaloumFanScraper() {
             )}
             <p className="text-xs text-gray-500 dark:text-zinc-500">
               Scraping runs on the DomX API server. Closing the CRM will not stop it.
-              Message later via{' '}
+              When this model&apos;s intro is on, each new fan gets one personal message.
+              List blasts still go through{' '}
               <Link
                 to="/chatter/maloum/mass-message"
                 className="underline underline-offset-2 text-gray-800 dark:text-zinc-200"
@@ -702,6 +826,178 @@ export default function MaloumFanScraper() {
               .
             </p>
             <FanScrapeActivityLog logs={checkpoint.recentLogs} />
+          </section>
+
+          <section className="space-y-3">
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-zinc-500">
+              Intro message
+            </h2>
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                disabled={isRunning}
+                checked={introEnabled}
+                onChange={(e) => setIntroEnabled(e.target.checked)}
+              />
+              <span>Send one personal intro when a fan is added to this model&apos;s list</span>
+            </label>
+            <textarea
+              rows={4}
+              disabled={isRunning}
+              value={messageText}
+              onChange={(e) => setMessageText(e.target.value)}
+              placeholder="Intro sent only to this fan…"
+              className="w-full rounded-lg border border-gray-200 dark:border-zinc-700 bg-transparent px-3 py-2 text-sm disabled:opacity-50"
+            />
+            <label className="block text-sm space-y-1 max-w-xs">
+              <span className="text-xs text-gray-500 dark:text-zinc-500">
+                Price (EUR, optional — 0 = free). Applies when vault media is attached.
+              </span>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                disabled={isRunning}
+                value={priceNet}
+                onChange={(e) => setPriceNet(e.target.value)}
+                className="w-full rounded-lg border border-gray-200 dark:border-zinc-700 bg-transparent px-3 py-2 text-sm disabled:opacity-50"
+              />
+            </label>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs text-gray-500 dark:text-zinc-500">
+                Vault media ({introMedia.length})
+              </p>
+              <button
+                type="button"
+                disabled={isRunning || !selectedCreatorId}
+                onClick={() => {
+                  setVaultOpen((open) => !open);
+                  if (!vaultOpen && vaultFolders.length === 0) void loadVaultFolders();
+                }}
+                className="text-xs underline underline-offset-2 disabled:opacity-50"
+              >
+                {vaultOpen ? 'Hide vault' : 'Pick from vault'}
+              </button>
+            </div>
+            {introMedia.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {introMedia.map((item) => {
+                  const thumb = selectedCreatorId
+                    ? maloumMediaUrl(selectedCreatorId, {
+                        uploadId: item.mediaId,
+                        variant: 'thumbnail',
+                      })
+                    : null;
+                  return (
+                    <div
+                      key={item.mediaId}
+                      className="relative w-16 h-16 rounded-lg overflow-hidden border border-gray-200 dark:border-zinc-700"
+                    >
+                      {thumb ? (
+                        <img src={thumb} alt="" className="w-full h-full object-cover" />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center bg-gray-100 dark:bg-zinc-800">
+                          {isVideoIntro(item.type) ? (
+                            <Video className="w-4 h-4" />
+                          ) : (
+                            <ImageIcon className="w-4 h-4" />
+                          )}
+                        </div>
+                      )}
+                      {!isRunning && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setIntroMedia((prev) =>
+                              prev.filter((entry) => entry.mediaId !== item.mediaId)
+                            )
+                          }
+                          className="absolute top-0.5 right-0.5 p-0.5 rounded bg-black/60 text-white"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {vaultOpen && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {vaultFoldersLoading && vaultFolders.length === 0 && (
+                    <p className="text-xs text-gray-500">Loading folders…</p>
+                  )}
+                  {vaultFolders.map((folder) => {
+                    const selected = vaultFolderId === folder._id;
+                    return (
+                      <button
+                        key={folder._id}
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() => setVaultFolderId(folder._id)}
+                        className={`px-2.5 py-1 rounded-lg text-xs border disabled:opacity-50 ${
+                          selected
+                            ? 'border-gray-900 dark:border-white bg-gray-900 text-white dark:bg-white dark:text-zinc-900'
+                            : 'border-gray-200 dark:border-zinc-700'
+                        }`}
+                      >
+                        {folder.name || 'Folder'}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="grid grid-cols-4 sm:grid-cols-6 gap-2 max-h-64 overflow-y-auto">
+                  {vaultItems.map((item) => {
+                    const id = vaultUploadId(item);
+                    if (!id) return null;
+                    const selected = introMedia.some((entry) => entry.mediaId === id);
+                    const thumb = selectedCreatorId ? vaultThumbUrl(selectedCreatorId, item) : null;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        disabled={isRunning}
+                        onClick={() => toggleIntroMedia(item)}
+                        className={`relative aspect-square rounded-lg overflow-hidden border disabled:opacity-50 ${
+                          selected
+                            ? 'border-gray-900 dark:border-white'
+                            : 'border-gray-200 dark:border-zinc-700'
+                        }`}
+                      >
+                        {thumb ? (
+                          <img src={thumb} alt="" className="w-full h-full object-cover" />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center bg-gray-100 dark:bg-zinc-800">
+                            {isVideoIntro(item.media?.type) ? (
+                              <Video className="w-4 h-4" />
+                            ) : (
+                              <ImageIcon className="w-4 h-4" />
+                            )}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                {vaultLoading && (
+                  <p className="text-xs text-gray-500">Loading media…</p>
+                )}
+                {vaultNext != null && (
+                  <button
+                    type="button"
+                    disabled={vaultLoading || isRunning || !vaultFolderId}
+                    onClick={() =>
+                      vaultFolderId &&
+                      void loadVaultMedia(vaultFolderId, { append: true, next: vaultNext })
+                    }
+                    className="text-xs underline underline-offset-2 disabled:opacity-50"
+                  >
+                    Load more
+                  </button>
+                )}
+              </div>
+            )}
           </section>
 
           <section className="space-y-3">

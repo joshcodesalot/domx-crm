@@ -388,6 +388,22 @@ function AppRoutes() {
                       element={<FanslyNotifications />}
                     />
                   </Route>
+                  <Route
+                    element={
+                      <PermissionRoute
+                        anyOf={['telegram.bumps', 'mass_messages.send']}
+                      />
+                    }
+                  >
+                    <Route
+                      path="/chatter/telegram/mass-message"
+                      element={<TelegramMassMessage />}
+                    />
+                    <Route
+                      path="/chatter/telegram/bumps"
+                      element={<TelegramMassMessage />}
+                    />
+                  </Route>
                   <Route element={<PermissionRoute permission="mass_messages.send" />}>
                     <Route path="/chatter/schedule" element={<ContentSchedule />} />
                     <Route path="/chatter/maloum/mass-message" element={<MaloumMassMessage />} />
@@ -400,14 +416,6 @@ function AppRoutes() {
                     <Route path="/chatter/4based/feed" element={<FourBasedFeed />} />
                     <Route path="/chatter/fansly/mass-message" element={<FanslyMassMessage />} />
                     <Route path="/chatter/fansly/feed" element={<FanslyFeed />} />
-                    <Route
-                      path="/chatter/telegram/mass-message"
-                      element={<TelegramMassMessage />}
-                    />
-                    <Route
-                      path="/chatter/telegram/bumps"
-                      element={<TelegramMassMessage />}
-                    />
                     <Route path="/chatter/telegram/lists" element={<TelegramLists />} />
                   </Route>
                   <Route element={<PermissionRoute permission="fan_scraper.use" />}>

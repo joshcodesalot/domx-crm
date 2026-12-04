@@ -248,6 +248,7 @@ export default function Sidebar({ activePage = 'dashboard' }: { activePage?: Sid
 
   const initial = user?.name?.charAt(0).toUpperCase() || 'U';
   const canSendMass = hasPermission('mass_messages.send');
+  const canBump = canSendMass || hasPermission('telegram.bumps');
   const canScrape = hasPermission('fan_scraper.use');
 
   function toolActive(href: string) {
@@ -475,7 +476,7 @@ export default function Sidebar({ activePage = 'dashboard' }: { activePage?: Sid
       onClick: () => void openMessagePro('telegram'),
       active: toolActive('/message-pro/telegram'),
     },
-    ...(canSendMass
+    ...(canBump
       ? [
           {
             label: 'Bumps',
@@ -485,6 +486,10 @@ export default function Sidebar({ activePage = 'dashboard' }: { activePage?: Sid
               toolActive('/chatter/telegram/bumps') ||
               toolActive('/chatter/telegram/mass-message'),
           },
+        ]
+      : []),
+    ...(canSendMass
+      ? [
           {
             label: 'Lists',
             icon: <List className="w-4 h-4" />,

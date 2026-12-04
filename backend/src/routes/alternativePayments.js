@@ -7,7 +7,7 @@ const { userCanAccessCreator } = require('../services/creatorAccess');
 
 const router = express.Router();
 
-const PAYMENT_METHODS = new Set(['revolut', 'amazon', 'paypal', 'bitcoin']);
+const PAYMENT_METHODS = new Set(['revolut', 'amazon', 'paypal', 'crypto']);
 const CURRENCIES = new Set(['EUR', 'USD']);
 const STATUSES = new Set(['pending', 'approved']);
 const STAFF_ROLES = ['chatter', 'team_leader'];

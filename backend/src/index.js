@@ -88,6 +88,7 @@ const { startContentScheduleRunner } = require('./services/contentScheduleRunner
 const logger = require('./services/logger');
 const opsRoutes = require('./routes/ops');
 const alternativePaymentRoutes = require('./routes/alternativePayments');
+const { startSalesTelegramNotifier } = require('./services/salesTelegram');
 const {
   recordRequest,
   recordHandlerError,
@@ -255,10 +256,12 @@ function startInProcessWorkers() {
 
 if (processRole() === 'worker') {
   startMovableWorkers();
+  startSalesTelegramNotifier();
   setInterval(() => {}, 60_000);
 } else {
   app.listen(PORT, () => {
     console.log(`DomX API running on http://localhost:${PORT}`);
+    startSalesTelegramNotifier();
     if (processRole() !== 'api') startMaloumTokenRefreshScheduler();
     startInProcessWorkers();
     if (processRole() !== 'api') {

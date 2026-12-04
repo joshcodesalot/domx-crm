@@ -8,6 +8,7 @@ const { decryptAccessToken } = require('../services/maloumAuthTokens');
 const { userCanAccessCreator } = require('../services/creatorAccess');
 const maloumClient = require('../services/maloumClient');
 const fanScrapeRunner = require('../services/maloumFanScrapeRunner');
+const { validateIntroSettings } = require('../services/maloumFanScrapeIntro');
 
 const router = express.Router();
 
@@ -266,6 +267,9 @@ router.patch(
       distributeListName,
       importFanIds,
       messageText,
+      introEnabled,
+      introMedia,
+      priceNet,
       targetCreatorIds,
       targetCreatorListIds,
       resetCheckpoint,
@@ -324,6 +328,19 @@ router.patch(
             ? messageText
             : ''
           : job.messageText;
+      const nextIntroEnabled =
+        introEnabled !== undefined ? Boolean(introEnabled) : Boolean(job.introEnabled);
+      const nextIntroMedia = introMedia !== undefined ? introMedia : job.introMedia;
+      const nextPriceNet = priceNet !== undefined ? Number(priceNet) : job.priceNet;
+      const introSettings = validateIntroSettings({
+        enabled: nextIntroEnabled,
+        text: nextMessageText,
+        media: nextIntroMedia,
+        priceNet: nextPriceNet,
+      });
+      if (!introSettings.ok) {
+        return res.status(400).json({ error: introSettings.error });
+      }
       const nextTargetCreatorIds =
         targetCreatorIds !== undefined
           ? fanScrapeRunner.normalizeUuidList(targetCreatorIds)
@@ -352,10 +369,13 @@ router.patch(
              "distributeListName" = $9,
              "importFanIds" = $10,
              "messageText" = $11,
-             "targetCreatorIds" = $12,
-             "targetCreatorListIds" = $13::jsonb,
-             checkpoint = $14::jsonb,
-             status = $15,
+             "introEnabled" = $12,
+             "introMedia" = $13::jsonb,
+             "priceNet" = $14,
+             "targetCreatorIds" = $15,
+             "targetCreatorListIds" = $16::jsonb,
+             checkpoint = $17::jsonb,
+             status = $18,
              "updatedAt" = NOW()
          WHERE "motherCreatorId" = $1
          RETURNING *`,
@@ -378,7 +398,10 @@ router.patch(
           nextDistribute,
           nextDistributeListName,
           nextImportFanIds,
-          nextMessageText,
+          introSettings.text,
+          introSettings.enabled,
+          JSON.stringify(introSettings.media),
+          introSettings.priceNet,
           nextTargetCreatorIds,
           JSON.stringify(nextTargetCreatorListIds),
           JSON.stringify(checkpoint),

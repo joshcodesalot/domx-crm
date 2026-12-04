@@ -171,6 +171,50 @@ function stopCreator(creatorId) {
   return snapshotFrom(run);
 }
 
+function creatorCampaignRuns(creatorId) {
+  const last = runs.get(unsendLastKey(creatorId));
+  const found = [];
+  for (const run of runs.values()) {
+    if (run === last) continue;
+    if (run.creatorId === creatorId && run.campaignId) found.push(run);
+  }
+  return found;
+}
+
+async function bumpCampaignIdSet(campaignIds) {
+  const ids = [...new Set(campaignIds.filter(Boolean))];
+  if (ids.length === 0) return new Set();
+  const result = await pool.query(
+    `SELECT id FROM telegram_mm_campaigns
+     WHERE id = ANY($1::uuid[]) AND mode = 'bump'`,
+    [ids]
+  );
+  return new Set(result.rows.map((row) => row.id));
+}
+
+async function snapshotForBumpCreator(creatorId) {
+  const active = creatorCampaignRuns(creatorId);
+  if (active.length === 0) return idleSnapshot();
+  const bumpIds = await bumpCampaignIdSet(active.map((run) => run.campaignId));
+  return snapshotFrom(active.find((run) => bumpIds.has(run.campaignId)));
+}
+
+async function stopBumpCreator(creatorId) {
+  const active = creatorCampaignRuns(creatorId);
+  if (active.length === 0) return idleSnapshot();
+  const bumpIds = await bumpCampaignIdSet(active.map((run) => run.campaignId));
+  let stopped = null;
+  for (const run of active) {
+    if (!bumpIds.has(run.campaignId)) continue;
+    if (run.status === 'running' || run.status === 'waiting') {
+      run.abort = true;
+      run.status = 'paused';
+    }
+    stopped = run;
+  }
+  return snapshotFrom(stopped);
+}
+
 function isServiceOrGroup(peerId, kind) {
   if (kind === 'group') return true;
   return isTelegramServiceDialog({ peerId, kind: 'dm' });
@@ -1154,7 +1198,9 @@ module.exports = {
   unsendRecipient,
   snapshotForCampaign,
   snapshotForCreator,
+  snapshotForBumpCreator,
   stopCampaign,
   stopCreator,
+  stopBumpCreator,
   parseUuidList,
 };

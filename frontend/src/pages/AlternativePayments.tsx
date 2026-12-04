@@ -43,8 +43,8 @@ const METHODS: { id: AlternativePaymentMethod; label: string; badge: string }[] 
     badge: 'bg-sky-100 text-sky-800 dark:bg-sky-500/15 dark:text-sky-200',
   },
   {
-    id: 'bitcoin',
-    label: 'Bitcoin',
+    id: 'crypto',
+    label: 'Crypto',
     badge: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-200',
   },
 ];

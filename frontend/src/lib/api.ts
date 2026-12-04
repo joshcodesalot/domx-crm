@@ -1521,7 +1521,7 @@ export async function reconcileFanslySales(creatorId?: string): Promise<{
   });
 }
 
-export type AlternativePaymentMethod = 'revolut' | 'amazon' | 'paypal' | 'bitcoin';
+export type AlternativePaymentMethod = 'revolut' | 'amazon' | 'paypal' | 'crypto';
 
 export type AlternativePaymentStatus = 'pending' | 'approved';
 
@@ -6136,6 +6136,13 @@ export interface MaloumFanScrapeCheckpoint {
   recentLogs?: FanScrapeLogEntry[];
 }
 
+export interface MaloumIntroMediaItem {
+  mediaId: string;
+  type?: string;
+  width?: number;
+  height?: number;
+}
+
 export interface MaloumFanScrapeJob {
   id: string;
   motherCreatorId: string;
@@ -6150,6 +6157,9 @@ export interface MaloumFanScrapeJob {
   distributeListName?: string;
   importFanIds?: string[];
   messageText?: string;
+  introEnabled?: boolean;
+  introMedia?: MaloumIntroMediaItem[];
+  priceNet?: number;
   targetCreatorIds?: string[];
   targetCreatorListIds?: Record<string, string>;
   checkpoint: MaloumFanScrapeCheckpoint;
@@ -6181,6 +6191,9 @@ export async function updateMaloumFanScrapeJob(
     distributeListName?: string;
     importFanIds?: string[] | string;
     messageText?: string;
+    introEnabled?: boolean;
+    introMedia?: MaloumIntroMediaItem[];
+    priceNet?: number;
     targetCreatorIds?: string[];
     targetCreatorListIds?: Record<string, string>;
     resetCheckpoint?: boolean;

@@ -15,13 +15,27 @@ const {
   unsendRecipient,
   snapshotForCampaign,
   snapshotForCreator,
+  snapshotForBumpCreator,
   stopCampaign,
   stopCreator,
+  stopBumpCreator,
   parseUuidList,
 } = require('../services/telegramMassMessageRunner');
 const { isLocked, LOCKED_MESSAGE } = require('../services/massMessageLocks');
 
 const router = express.Router();
+
+const BUMP_ACCESS = ['telegram.bumps', 'mass_messages.send'];
+
+function canSendMass(user) {
+  return (user?.permissions || []).includes('mass_messages.send');
+}
+
+function rejectUnlessBump(req, res, campaign) {
+  if (canSendMass(req.user) || campaign?.mode === 'bump') return false;
+  res.status(403).json({ error: 'Insufficient permissions' });
+  return true;
+}
 
 function isValidUuid(value) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
@@ -99,7 +113,7 @@ function serializeRecipient(row) {
 router.get(
   '/:id/telegram/mass-messages/recipients/count',
   authenticate,
-  requirePermission('mass_messages.send'),
+  requirePermission(...BUMP_ACCESS),
   async (req, res) => {
     try {
       const creator = await requireTelegramCreator(req, res);
@@ -134,7 +148,7 @@ router.get(
 router.post(
   '/:id/telegram/mass-messages/recipients/count',
   authenticate,
-  requirePermission('mass_messages.send'),
+  requirePermission(...BUMP_ACCESS),
   async (req, res) => {
     try {
       const creator = await requireTelegramCreator(req, res);
@@ -159,24 +173,28 @@ router.post(
 router.get(
   '/:id/telegram/mass-messages',
   authenticate,
-  requirePermission('mass_messages.send'),
+  requirePermission(...BUMP_ACCESS),
   async (req, res) => {
     try {
       const creator = await requireTelegramCreator(req, res);
       if (!creator) return undefined;
+      const bumpsOnly = !canSendMass(req.user);
       const limit = Math.min(Math.max(Number(req.query.limit) || 30, 1), 100);
       const result = await pool.query(
         `SELECT * FROM telegram_mm_campaigns
          WHERE "creatorId" = $1
+           AND ($3::boolean = false OR mode = 'bump')
          ORDER BY "createdAt" DESC
          LIMIT $2`,
-        [creator.id, limit]
+        [creator.id, limit, bumpsOnly]
       );
       return res.json({
         campaigns: result.rows.map((row) =>
           serializeCampaign(row, { progress: snapshotForCampaign(row.id) })
         ),
-        progress: snapshotForCreator(creator.id),
+        progress: bumpsOnly
+          ? await snapshotForBumpCreator(creator.id)
+          : snapshotForCreator(creator.id),
       });
     } catch (err) {
       console.error('List Telegram mass messages error:', err);
@@ -188,7 +206,7 @@ router.get(
 router.get(
   '/:id/telegram/mass-messages/:campaignId',
   authenticate,
-  requirePermission('mass_messages.send'),
+  requirePermission(...BUMP_ACCESS),
   async (req, res) => {
     const { campaignId } = req.params;
     if (!isValidUuid(campaignId)) {
@@ -201,6 +219,7 @@ router.get(
       if (!campaign || campaign.creatorId !== creator.id) {
         return res.status(404).json({ error: 'Campaign not found' });
       }
+      if (rejectUnlessBump(req, res, campaign)) return undefined;
       const recipients = await pool.query(
         `SELECT r.*,
                 COALESCE(NULLIF(p.nickname, ''), p."displayName", '') AS "displayName"
@@ -227,10 +246,13 @@ router.get(
 router.post(
   '/:id/telegram/mass-messages',
   authenticate,
-  requirePermission('mass_messages.send'),
+  requirePermission(...BUMP_ACCESS),
   async (req, res) => {
     const body = req.body || {};
     const mode = body.mode === 'bump' ? 'bump' : 'broadcast';
+    if (!canSendMass(req.user) && mode !== 'bump') {
+      return res.status(403).json({ error: 'Insufficient permissions' });
+    }
     const text = typeof body.text === 'string' ? body.text.trim() : '';
     const englishText = typeof body.englishText === 'string' ? body.englishText : text;
     const vaultIds = parseUuidList(body.vaultIds);
@@ -306,9 +328,27 @@ router.post(
 );
 
 router.post(
+  '/:id/telegram/mass-messages/stop',
+  authenticate,
+  requirePermission(...BUMP_ACCESS),
+  async (req, res) => {
+    try {
+      const creator = await requireTelegramCreator(req, res);
+      if (!creator) return undefined;
+      const progress = canSendMass(req.user)
+        ? stopCreator(creator.id)
+        : await stopBumpCreator(creator.id);
+      return res.json({ progress });
+    } catch (err) {
+      return res.status(400).json({ error: err?.message || 'Failed to stop' });
+    }
+  }
+);
+
+router.post(
   '/:id/telegram/mass-messages/:campaignId/stop',
   authenticate,
-  requirePermission('mass_messages.send'),
+  requirePermission(...BUMP_ACCESS),
   async (req, res) => {
     const { campaignId } = req.params;
     if (!isValidUuid(campaignId)) {
@@ -321,22 +361,8 @@ router.post(
       if (!campaign || campaign.creatorId !== creator.id) {
         return res.status(404).json({ error: 'Campaign not found' });
       }
+      if (rejectUnlessBump(req, res, campaign)) return undefined;
       return res.json({ progress: stopCampaign(campaignId) });
-    } catch (err) {
-      return res.status(400).json({ error: err?.message || 'Failed to stop' });
-    }
-  }
-);
-
-router.post(
-  '/:id/telegram/mass-messages/stop',
-  authenticate,
-  requirePermission('mass_messages.send'),
-  async (req, res) => {
-    try {
-      const creator = await requireTelegramCreator(req, res);
-      if (!creator) return undefined;
-      return res.json({ progress: stopCreator(creator.id) });
     } catch (err) {
       return res.status(400).json({ error: err?.message || 'Failed to stop' });
     }
@@ -346,7 +372,7 @@ router.post(
 router.post(
   '/:id/telegram/mass-messages/:campaignId/unsend',
   authenticate,
-  requirePermission('mass_messages.send'),
+  requirePermission(...BUMP_ACCESS),
   async (req, res) => {
     const { campaignId } = req.params;
     if (!isValidUuid(campaignId)) {
@@ -359,6 +385,7 @@ router.post(
       if (!campaign || campaign.creatorId !== creator.id) {
         return res.status(404).json({ error: 'Campaign not found' });
       }
+      if (rejectUnlessBump(req, res, campaign)) return undefined;
       if (await isLocked(creator.id, 'telegram', campaignId)) {
         return res.status(409).json({ error: LOCKED_MESSAGE });
       }
@@ -376,7 +403,7 @@ router.post(
 router.post(
   '/:id/telegram/mass-messages/:campaignId/recipients/:recipientId/unsend',
   authenticate,
-  requirePermission('mass_messages.send'),
+  requirePermission(...BUMP_ACCESS),
   async (req, res) => {
     const { campaignId, recipientId } = req.params;
     if (!isValidUuid(campaignId) || !isValidUuid(recipientId)) {
@@ -389,6 +416,7 @@ router.post(
       if (!existing || existing.creatorId !== creator.id) {
         return res.status(404).json({ error: 'Campaign not found' });
       }
+      if (rejectUnlessBump(req, res, existing)) return undefined;
       if (await isLocked(creator.id, 'telegram', campaignId)) {
         return res.status(409).json({ error: LOCKED_MESSAGE });
       }
