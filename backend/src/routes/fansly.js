@@ -227,7 +227,7 @@ async function publishFanslyFeed(session, creator, { content, mediaId, permissio
     accountMediaId,
     wallId,
   });
-  const mapped = fanslyClient.toFeedPost(post, created);
+  const mapped = fanslyClient.toFeedPost(post, created, session.proxyUrl);
   if (!mapped.createdAt) mapped.createdAt = Math.floor(Date.now() / 1000);
   return mapped;
 }
@@ -896,7 +896,8 @@ router.post(
           content: lockedText ? '' : req.body?.content,
           attachments,
         }),
-        sentMedia
+        sentMedia,
+        session.proxyUrl
       );
       const sentContent = lockedText
         ? String(lockedText.content || '')
@@ -1001,6 +1002,7 @@ router.get(
     try {
       const creator = await requireFansly(req, res);
       if (!creator) return;
+      const session = fanslySession(creator);
 
       if (!mediaUrl) {
         return res.status(400).json({ error: 'url is required when media is not cached' });
@@ -1031,10 +1033,30 @@ router.get(
         }
       }
 
-      const upstream = await fanslyClient.fetchCdnMedia(fanslySession(creator), mediaUrl, {
-        accept: playlist || streamMedia ? '*/*' : undefined,
-      });
+      const fetchMedia = () =>
+        fanslyClient.fetchCdnMedia(session, mediaUrl, {
+          accept: playlist || streamMedia ? '*/*' : undefined,
+        });
+      let upstream = await fetchMedia();
+      if (!upstream.ok && upstream.status === 403 && (playlist || streamMedia)) {
+        try {
+          await upstream.body?.cancel();
+        } catch {
+          // The failed playlist response has no body we need.
+        }
+        try {
+          await fanslyClient.refreshFanslyCdnAuth(session, mediaId);
+        } catch (err) {
+          console.warn('Fansly CDN auth refresh failed:', err.message || err);
+        }
+        upstream = await fetchMedia();
+      }
       if (!upstream.ok) {
+        try {
+          await upstream.body?.cancel();
+        } catch {
+          // Drop the unread CDN body before returning the error.
+        }
         return res.status(upstream.status || 502).json({ error: 'Failed to fetch media' });
       }
 

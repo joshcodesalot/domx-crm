@@ -2962,11 +2962,8 @@ export function fanslyOpenSrc(
   });
   const video = item.kind === 'video' || item.mediaType === 2;
   if (video && item.playlistUrl && item.mediaId) {
-    const proxyUrl = fanslyMediaUrl(creatorId, item.mediaId, item.playlistUrl);
-    const locked = Boolean(item.playlistLocked);
     return {
-      url: locked ? proxyUrl : item.playlistUrl,
-      fallbackUrl: locked ? null : proxyUrl,
+      url: fanslyMediaUrl(creatorId, item.mediaId, item.playlistUrl),
       kind: 'video',
       poster,
     };

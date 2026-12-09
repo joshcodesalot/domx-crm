@@ -246,27 +246,28 @@ function applySetCookiePair(cookies, raw) {
   if (name) cookies[name] = value;
 }
 
-function parseSetCookieHeaders(headers) {
-  const cookies = {};
-  if (!headers) return cookies;
-  let rawList = [];
+function readSetCookieList(headers) {
+  if (!headers) return [];
   if (typeof headers.getSetCookie === 'function') {
     try {
       const fromGetter = headers.getSetCookie();
-      if (Array.isArray(fromGetter) && fromGetter.length > 0) rawList = fromGetter;
+      if (Array.isArray(fromGetter) && fromGetter.length > 0) return fromGetter;
     } catch {
       // ignore
     }
   }
-  if (rawList.length === 0) {
-    try {
-      const single = headers.get('set-cookie');
-      if (single) rawList = [single];
-    } catch {
-      // ignore
-    }
+  try {
+    const single = headers.get('set-cookie');
+    if (single) return [single];
+  } catch {
+    // ignore
   }
-  for (const raw of rawList) applySetCookiePair(cookies, raw);
+  return [];
+}
+
+function parseSetCookieHeaders(headers) {
+  const cookies = {};
+  for (const raw of readSetCookieList(headers)) applySetCookiePair(cookies, raw);
   return cookies;
 }
 
@@ -349,11 +350,15 @@ async function requestJson({ method = 'GET', path, query, body, session, origin 
 
   const text = await response.text();
   const parsed = text ? decodeMaybeBase64Json(text) : null;
-  const setCookies = parseSetCookieHeaders(response.headers);
+  const rawSetCookies = readSetCookieList(response.headers);
+  const setCookies = {};
+  for (const raw of rawSetCookies) applySetCookiePair(setCookies, raw);
 
   if (!response.ok || parsed?.success === false) {
     throw fanslyFailureError(parsed, response.status, path);
   }
+
+  rememberFanslySetCookies(proxyUrl, rawSetCookies);
 
   return {
     status: response.status,
@@ -711,10 +716,21 @@ function previewUrlFromMedia(media) {
   return httpLocation(media);
 }
 
-function hlsPlaylistUrl(media) {
+function hlsLocation(media) {
   const variants = Array.isArray(media?.variants) ? media.variants : [];
   const hls = variants.find((variant) => Number(variant?.type) === VARIANT_HLS);
-  return hls ? httpLocation(hls) : null;
+  if (!hls) return null;
+  const locations = Array.isArray(hls.locations) ? hls.locations : [];
+  return (
+    locations.find(
+      (loc) => loc && typeof loc.location === 'string' && /^https?:\/\//i.test(loc.location)
+    ) || null
+  );
+}
+
+function hlsPlaylistUrl(media) {
+  const loc = hlsLocation(media);
+  return loc ? loc.location : null;
 }
 
 function fanslyDurationSeconds(media) {
@@ -745,6 +761,7 @@ function fanslyMediaView(media) {
   const previewUrl = previewUrlFromMedia(media);
   const fullUrl = kind === 'image' && media ? httpLocation(media) : null;
   const playlistUrl = kind === 'video' ? hlsPlaylistUrl(media) : null;
+  rememberHlsCdnAuth(media);
   return {
     kind,
     previewUrl,
@@ -897,26 +914,287 @@ function vaultCursor(before) {
   return /^\d+$/.test(id) ? id : 0;
 }
 
+const CDN_AUTH_LIMIT = 500;
+const cdnAuthCache = new Map();
+let cdnAuthProxy;
+
+function clearFanslyCdnAuth() {
+  cdnAuthCache.clear();
+  cdnAuthProxy = undefined;
+}
+
+function usingFanslyCdnProxy(proxyUrl, fn) {
+  let proxyKey;
+  try {
+    proxyKey = resolveFanslyProxyUrl(proxyUrl);
+  } catch {
+    return fn();
+  }
+  const previous = cdnAuthProxy;
+  cdnAuthProxy = proxyKey;
+  try {
+    return fn();
+  } finally {
+    cdnAuthProxy = previous;
+  }
+}
+
+function canonicalCloudFrontName(name) {
+  const key = String(name || '').trim().toLowerCase();
+  if (key === 'cloudfront-policy' || key === 'policy' || key === 'cloudfrontpolicy') {
+    return 'CloudFront-Policy';
+  }
+  if (key === 'cloudfront-signature' || key === 'signature' || key === 'cloudfrontsignature') {
+    return 'CloudFront-Signature';
+  }
+  if (
+    key === 'cloudfront-key-pair-id' ||
+    key === 'key-pair-id' ||
+    key === 'keypairid' ||
+    key === 'cloudfrontkeypairid'
+  ) {
+    return 'CloudFront-Key-Pair-Id';
+  }
+  return '';
+}
+
+function cloudFrontAuthFromMetadata(metadata) {
+  let parsed = metadata;
+  if (typeof metadata === 'string') parsed = parseJsonSafe(metadata);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const sources = [parsed];
+  if (parsed.cookies && typeof parsed.cookies === 'object') sources.push(parsed.cookies);
+  const cookies = {};
+  for (const source of sources) {
+    for (const [name, value] of Object.entries(source)) {
+      const canonical = canonicalCloudFrontName(name);
+      if (!canonical || typeof value !== 'string' || !value.trim()) continue;
+      cookies[canonical] = value.trim();
+    }
+  }
+  if (!cookies['CloudFront-Policy'] || !cookies['CloudFront-Signature'] || !cookies['CloudFront-Key-Pair-Id']) {
+    return null;
+  }
+  return {
+    'CloudFront-Policy': cookies['CloudFront-Policy'],
+    'CloudFront-Signature': cookies['CloudFront-Signature'],
+    'CloudFront-Key-Pair-Id': cookies['CloudFront-Key-Pair-Id'],
+  };
+}
+
+function policyExpiresAt(policy) {
+  const json = decodeCloudFrontPolicy(policy);
+  const statements = Array.isArray(json?.Statement) ? json.Statement : [];
+  let earliest = null;
+  for (const statement of statements) {
+    const epoch = Number(statement?.Condition?.DateLessThan?.['AWS:EpochTime']);
+    if (!Number.isFinite(epoch) || epoch <= 0) continue;
+    const ms = epoch * 1000;
+    if (earliest == null || ms < earliest) earliest = ms;
+  }
+  return earliest;
+}
+
+function isFanslyMediaDirectory(directory) {
+  return typeof directory === 'string' && /^\/new\/[^/]+\/[^/]+\/$/.test(directory);
+}
+
+function directoryFromCdnUrl(url) {
+  try {
+    const pathname = new URL(url).pathname;
+    const slash = pathname.lastIndexOf('/');
+    if (slash <= 0) return '';
+    return pathname.slice(0, slash + 1);
+  } catch {
+    return '';
+  }
+}
+
+function directoryFromCookiePath(path) {
+  const value = typeof path === 'string' ? path.trim() : '';
+  if (!value.startsWith('/')) return '';
+  return value.endsWith('/') ? value : `${value}/`;
+}
+
+function storeCdnAuth(proxyKey, directory, cookies, expiresAt) {
+  if (!proxyKey || !isFanslyMediaDirectory(directory) || !cookies) return;
+  if (expiresAt && expiresAt <= Date.now()) return;
+  const key = `${proxyKey}\n${directory}`;
+  if (cdnAuthCache.has(key)) cdnAuthCache.delete(key);
+  cdnAuthCache.set(key, { proxyKey, directory, cookies, expiresAt: expiresAt || null });
+  while (cdnAuthCache.size > CDN_AUTH_LIMIT) {
+    const oldest = cdnAuthCache.keys().next().value;
+    cdnAuthCache.delete(oldest);
+  }
+}
+
+function rememberHlsCdnAuth(media) {
+  if (cdnAuthProxy === undefined) return;
+  const loc = hlsLocation(media);
+  if (!loc?.location) return;
+  const cookies = cloudFrontAuthFromMetadata(loc.metadata);
+  if (!cookies) return;
+  storeCdnAuth(
+    cdnAuthProxy,
+    directoryFromCdnUrl(loc.location),
+    cookies,
+    policyExpiresAt(cookies['CloudFront-Policy'])
+  );
+}
+
+function parseSetCookieDirective(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const parts = raw.split(';').map((part) => part.trim()).filter(Boolean);
+  const first = parts[0] || '';
+  const eq = first.indexOf('=');
+  if (eq <= 0) return null;
+  const name = first.slice(0, eq).trim();
+  let value = first.slice(eq + 1).trim();
+  if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+    value = value.slice(1, -1);
+  }
+  if (!name || !value) return null;
+  let path = '/';
+  let expiresAt = null;
+  for (const part of parts.slice(1)) {
+    const split = part.indexOf('=');
+    const key = (split === -1 ? part : part.slice(0, split)).trim().toLowerCase();
+    const rawValue = split === -1 ? '' : part.slice(split + 1).trim();
+    if (key === 'path' && rawValue) path = rawValue;
+    if (key === 'max-age') {
+      const seconds = Number(rawValue);
+      if (Number.isFinite(seconds)) expiresAt = Date.now() + seconds * 1000;
+    }
+    if (key === 'expires' && expiresAt == null) {
+      const stamp = Date.parse(rawValue);
+      if (Number.isFinite(stamp)) expiresAt = stamp;
+    }
+  }
+  return { name, value, path, expiresAt };
+}
+
+function rememberFanslySetCookies(proxyUrl, rawList) {
+  let proxyKey;
+  try {
+    proxyKey = resolveFanslyProxyUrl(proxyUrl);
+  } catch {
+    return;
+  }
+  const grouped = new Map();
+  for (const raw of Array.isArray(rawList) ? rawList : []) {
+    const parsed = parseSetCookieDirective(raw);
+    const canonical = parsed ? canonicalCloudFrontName(parsed.name) : '';
+    if (!parsed || !canonical) continue;
+    const directory = directoryFromCookiePath(parsed.path);
+    if (!isFanslyMediaDirectory(directory)) continue;
+    const slot = grouped.get(directory) || { cookies: {}, expiresAt: null };
+    slot.cookies[canonical] = parsed.value;
+    if (parsed.expiresAt && (slot.expiresAt == null || parsed.expiresAt < slot.expiresAt)) {
+      slot.expiresAt = parsed.expiresAt;
+    }
+    grouped.set(directory, slot);
+  }
+  for (const [directory, slot] of grouped) {
+    const cookies = cloudFrontAuthFromMetadata(slot.cookies);
+    if (!cookies) continue;
+    storeCdnAuth(proxyKey, directory, cookies, policyExpiresAt(cookies['CloudFront-Policy']) || slot.expiresAt);
+  }
+}
+
+function lookupCdnAuth(proxyKey, url) {
+  let pathname = '';
+  try {
+    pathname = new URL(url).pathname;
+  } catch {
+    return null;
+  }
+  const now = Date.now();
+  let best = null;
+  for (const [key, entry] of cdnAuthCache) {
+    if (entry.expiresAt && entry.expiresAt <= now) {
+      cdnAuthCache.delete(key);
+      continue;
+    }
+    if (entry.proxyKey !== proxyKey) continue;
+    if (!pathname.startsWith(entry.directory)) continue;
+    if (!best || entry.directory.length > best.directory.length) best = entry;
+  }
+  return best ? { ...best.cookies } : null;
+}
+
+function fanslyCdnAuthCookies(proxyUrl, url) {
+  let proxyKey;
+  try {
+    proxyKey = resolveFanslyProxyUrl(proxyUrl);
+  } catch {
+    return null;
+  }
+  return lookupCdnAuth(proxyKey, url);
+}
+
 async function fetchCdnMedia(session, url, { accept } = {}) {
   if (!isAllowedFanslyCdnUrl(url)) {
     throw new FanslyApiError('Invalid or disallowed media URL', 400);
   }
   const proxyUrl = resolveFanslyProxyUrl(session?.proxyUrl);
   const dispatcher = createDispatcher(proxyUrl);
+  const headers = {
+    accept: accept || 'image/avif,image/webp,image/*,*/*;q=0.8',
+    'user-agent': USER_AGENT,
+    origin: APP_ORIGIN,
+    referer: `${APP_ORIGIN}/`,
+  };
+  const cdnAuth = lookupCdnAuth(proxyUrl, url);
+  if (cdnAuth) headers.cookie = cookieHeader(cdnAuth);
   try {
     return await undiciFetch(url, {
       method: 'GET',
-      headers: {
-        accept: accept || 'image/avif,image/webp,image/*,*/*;q=0.8',
-        'user-agent': USER_AGENT,
-        origin: APP_ORIGIN,
-        referer: `${APP_ORIGIN}/`,
-      },
+      headers,
       dispatcher,
     });
   } catch (err) {
     throw proxyFailureError(err);
   }
+}
+
+function unwrapFanslyMedia(row) {
+  if (!row || typeof row !== 'object') return null;
+  if (
+    row.media &&
+    typeof row.media === 'object' &&
+    (row.media.variants || row.media.locations || row.media.type != null)
+  ) {
+    return row.media;
+  }
+  if (row.variants || row.locations || row.type != null) return row;
+  return null;
+}
+
+function mediaRows(data) {
+  if (Array.isArray(data)) return data;
+  if (!data || typeof data !== 'object') return [];
+  if (Array.isArray(data.media)) return data.media;
+  if (Array.isArray(data.accountMedia)) return data.accountMedia;
+  return [data];
+}
+
+async function refreshFanslyCdnAuth(session, mediaId) {
+  const id = mediaId == null ? '' : String(mediaId).trim();
+  if (!/^\d+$/.test(id)) return false;
+  const result = await requestJson({
+    method: 'GET',
+    path: '/media',
+    session,
+    query: { ids: id },
+  });
+  const rows = mediaRows(result.data);
+  usingFanslyCdnProxy(session?.proxyUrl, () => {
+    for (const row of rows) {
+      const media = unwrapFanslyMedia(row);
+      if (media) fanslyMediaView(media);
+    }
+  });
+  return rows.length > 0;
 }
 
 function dollarsToMills(price) {
@@ -1401,20 +1679,23 @@ function mapMessageThread(data) {
 
 function hydrateMessageMedia(
   message,
-  { accountMedia, accountMediaBundles, stories, accountMediaOrders, storyOrders } = {}
+  { accountMedia, accountMediaBundles, stories, accountMediaOrders, storyOrders } = {},
+  proxyUrl
 ) {
   if (!message) return message;
-  const orderIds = purchaseOrderIds({ accountMediaOrders, storyOrders });
-  return {
-    ...message,
-    media: mediaForMessage(
-      message,
-      indexById(accountMedia),
-      indexById(accountMediaBundles),
-      orderIds
-    ),
-    lockedText: lockedTextForMessage(message, indexById(stories), orderIds),
-  };
+  return usingFanslyCdnProxy(proxyUrl, () => {
+    const orderIds = purchaseOrderIds({ accountMediaOrders, storyOrders });
+    return {
+      ...message,
+      media: mediaForMessage(
+        message,
+        indexById(accountMedia),
+        indexById(accountMediaBundles),
+        orderIds
+      ),
+      lockedText: lockedTextForMessage(message, indexById(stories), orderIds),
+    };
+  });
 }
 
 async function listMessages(session, groupId, { limit = 25, before } = {}) {
@@ -1427,7 +1708,7 @@ async function listMessages(session, groupId, { limit = 25, before } = {}) {
     session,
     query,
   });
-  return mapMessageThread(result.data || {});
+  return usingFanslyCdnProxy(session?.proxyUrl, () => mapMessageThread(result.data || {}));
 }
 
 const THREAD_GALLERY_LOCATION_TYPE = 4001;
@@ -1466,10 +1747,10 @@ async function listThreadGallery(session, { groupId, accountId, offset = 0, limi
     },
   });
   const offers = Array.isArray(result.data?.data) ? result.data.data : [];
-  return {
+  return usingFanslyCdnProxy(session?.proxyUrl, () => ({
     items: mapThreadGallery(result.data || {}),
     hasMore: offers.length >= page,
-  };
+  }));
 }
 
 function messageAttachments(attachments) {
@@ -1541,7 +1822,7 @@ async function listBroadcastMessages(session, { deleted = false, before = 0, lim
     session,
     query: { before: broadcastCursor(before), limit: page },
   });
-  const messages = mapBroadcastMessages(result.data || {});
+  const messages = usingFanslyCdnProxy(session?.proxyUrl, () => mapBroadcastMessages(result.data || {}));
   const last = messages[messages.length - 1];
   return {
     messages,
@@ -1615,7 +1896,7 @@ async function listVaultMedia(session, { albumId, before = 0, after = 0 } = {}) 
     session,
     query: { albumId: id, mediaType: '', search: '', before: vaultCursor(before), after },
   });
-  return mapVaultMediaPage(result.data || {});
+  return usingFanslyCdnProxy(session?.proxyUrl, () => mapVaultMediaPage(result.data || {}));
 }
 
 function subscriptionTierRows(data) {
@@ -1915,9 +2196,11 @@ async function listWallPosts(session, { accountId, wallId, before = 0 } = {}) {
   const data = result.data || {};
   const mediaById = indexById(timelineAccountMedia(data));
   const rawPosts = timelinePosts(data);
-  const posts = rawPosts
-    .map((row) => mapFeedPost(row, mediaById))
-    .filter((row) => /^\d+$/.test(row.id) && snowflakeBefore(row.id, cursor));
+  const posts = usingFanslyCdnProxy(session?.proxyUrl, () =>
+    rawPosts
+      .map((row) => mapFeedPost(row, mediaById))
+      .filter((row) => /^\d+$/.test(row.id) && snowflakeBefore(row.id, cursor))
+  );
   const last = posts[posts.length - 1];
   return {
     posts,
@@ -2043,8 +2326,8 @@ async function uploadMedia(session, { buffer, fileName, mimeType } = {}) {
   return pollUploadedMedia(session, uploadId);
 }
 
-function toFeedPost(post, accountMediaRows) {
-  return mapFeedPost(post, indexById(accountMediaRows));
+function toFeedPost(post, accountMediaRows, proxyUrl) {
+  return usingFanslyCdnProxy(proxyUrl, () => mapFeedPost(post, indexById(accountMediaRows)));
 }
 
 async function createStory(session, body) {
@@ -2668,6 +2951,11 @@ module.exports = {
   isFanslyImagePreview,
   isAllowedFanslyCdnUrl,
   fetchCdnMedia,
+  refreshFanslyCdnAuth,
+  usingFanslyCdnProxy,
+  fanslyCdnAuthCookies,
+  rememberFanslySetCookies,
+  clearFanslyCdnAuth,
   listSubscriptionTiers,
   listCreatorLists,
   listItemFanId,

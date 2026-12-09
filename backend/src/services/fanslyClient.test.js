@@ -44,6 +44,10 @@ const {
   notificationUnreadCount,
   isFanslyInitUrl,
   rewriteHlsPlaylist,
+  usingFanslyCdnProxy,
+  fanslyCdnAuthCookies,
+  rememberFanslySetCookies,
+  clearFanslyCdnAuth,
   sanitizeNotificationType,
   WrongPasswordError,
 } = require('./fanslyClient');
@@ -663,6 +667,149 @@ describe('fansly hls playlist rewrite', () => {
     );
     assert.equal(isFanslyInitUrl('https://cdn3.fansly.com/acct/video-1.mp4'), false);
     assert.equal(isFanslyInitUrl('https://evil.example/init.mp4'), false);
+  });
+});
+
+describe('fansly cdn auth', () => {
+  const proxy = 'http://127.0.0.1:9';
+  const otherProxy = 'http://127.0.0.1:10';
+  const playlist = 'https://cdn3.fansly.com/new/acct/vid/vid.m3u8';
+  const segment = 'https://cdn3.fansly.com/new/acct/vid/media-2/segment-0.ts';
+  const policy = Buffer.from(
+    JSON.stringify({
+      Statement: [
+        {
+          Condition: {
+            DateLessThan: { 'AWS:EpochTime': 1893456000 },
+            IpAddress: { 'AWS:SourceIp': '203.0.113.10/32' },
+          },
+        },
+      ],
+    })
+  ).toString('base64');
+  const signature = 'cdn-signature-value';
+  const keyPairId = 'KTESTPAIR';
+
+  it('remembers HLS location metadata and matches a segment in that directory', () => {
+    clearFanslyCdnAuth();
+    const [message] = usingFanslyCdnProxy(proxy, () =>
+      mapMessageThread({
+        messages: [
+          {
+            id: 'm-video',
+            content: 'video',
+            senderId: 'creator',
+            createdAt: 10,
+            attachments: [{ contentType: MESSAGE_CONTENT_MEDIA, contentId: 'am-video', pos: 0 }],
+          },
+        ],
+        accountMedia: [
+          {
+            id: 'am-video',
+            media: {
+              id: 'video-1',
+              type: 2,
+              variants: [
+                {
+                  type: 302,
+                  mimetype: 'application/vnd.apple.mpegurl',
+                  locations: [
+                    {
+                      location: playlist,
+                      metadata: JSON.stringify({
+                        'CloudFront-Policy': policy,
+                        'CloudFront-Signature': signature,
+                        'CloudFront-Key-Pair-Id': keyPairId,
+                      }),
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      })
+    );
+    assert.equal(message.media[0].playlistUrl, playlist);
+    assert.equal(message.media[0].playlistLocked, false);
+    assert.equal(JSON.stringify(message).includes(policy), false);
+    assert.equal(JSON.stringify(message).includes(signature), false);
+    assert.deepEqual(fanslyCdnAuthCookies(proxy, segment), {
+      'CloudFront-Policy': policy,
+      'CloudFront-Signature': signature,
+      'CloudFront-Key-Pair-Id': keyPairId,
+    });
+    assert.equal(fanslyCdnAuthCookies(otherProxy, segment), null);
+  });
+
+  it('keeps vault media free of cookie values', () => {
+    clearFanslyCdnAuth();
+    const page = usingFanslyCdnProxy(proxy, () =>
+      mapVaultMediaPage({
+        albumMedia: [{ id: 'row-1', mediaId: 'video-1', mediaType: 2 }],
+        media: [
+          {
+            id: 'video-1',
+            type: 2,
+            variants: [
+              {
+                type: 302,
+                locations: [
+                  {
+                    location: playlist,
+                    metadata: {
+                      Policy: policy,
+                      Signature: signature,
+                      'Key-Pair-Id': keyPairId,
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      })
+    );
+    assert.equal(page.media[0].playlistUrl, playlist);
+    assert.equal(JSON.stringify(page).includes(policy), false);
+    assert.deepEqual(fanslyCdnAuthCookies(proxy, playlist), {
+      'CloudFront-Policy': policy,
+      'CloudFront-Signature': signature,
+      'CloudFront-Key-Pair-Id': keyPairId,
+    });
+  });
+
+  it('stores a path-scoped Set-Cookie for the same directory', () => {
+    clearFanslyCdnAuth();
+    rememberFanslySetCookies(proxy, [
+      `CloudFront-Policy=${policy}; Path=/new/acct/vid/; Secure`,
+      `CloudFront-Signature=${signature}; Path=/new/acct/vid/`,
+      `CloudFront-Key-Pair-Id=${keyPairId}; Path=/new/acct/vid/`,
+    ]);
+    assert.deepEqual(fanslyCdnAuthCookies(proxy, segment), {
+      'CloudFront-Policy': policy,
+      'CloudFront-Signature': signature,
+      'CloudFront-Key-Pair-Id': keyPairId,
+    });
+    assert.equal(
+      fanslyCdnAuthCookies(proxy, 'https://cdn3.fansly.com/new/acct/other/segment-0.ts'),
+      null
+    );
+  });
+
+  it('drops a policy that has already expired', () => {
+    clearFanslyCdnAuth();
+    const expired = Buffer.from(
+      JSON.stringify({
+        Statement: [{ Condition: { DateLessThan: { 'AWS:EpochTime': 1 } } }],
+      })
+    ).toString('base64');
+    rememberFanslySetCookies(proxy, [
+      `CloudFront-Policy=${expired}; Path=/new/acct/vid/`,
+      `CloudFront-Signature=${signature}; Path=/new/acct/vid/`,
+      `CloudFront-Key-Pair-Id=${keyPairId}; Path=/new/acct/vid/`,
+    ]);
+    assert.equal(fanslyCdnAuthCookies(proxy, segment), null);
   });
 });
 
