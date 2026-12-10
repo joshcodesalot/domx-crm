@@ -3992,7 +3992,7 @@ export async function getFourBasedBadges(
 
 export interface TelegramFan {
   telegramUserId: string;
-  kind?: 'dm' | 'group';
+  kind?: 'dm' | 'group' | 'channel';
   displayName: string;
   nickname?: string;
   notes?: string;
@@ -4047,6 +4047,10 @@ export interface TelegramMessage {
   senderUsername?: string | null;
   senderAvatarUrl?: string | null;
   deleted?: boolean;
+  selfDestruct?: boolean;
+  selfDestructExpired?: boolean;
+  ttlSeconds?: number | null;
+  signature?: string | null;
   reactions?: TelegramMessageReaction[];
   replyTo?: TelegramReplyTo | null;
 }
@@ -4078,7 +4082,7 @@ export interface TelegramVaultItem {
 
 export interface TelegramDialog {
   peerId: string;
-  kind?: 'dm' | 'group';
+  kind?: 'dm' | 'group' | 'channel';
   title?: string;
   unreadCount: number;
   lastMessage: TelegramMessage | null;
@@ -4161,7 +4165,8 @@ export async function getTelegramMessages(
   options: { limit?: number; offsetId?: string; offsetDate?: number } = {}
 ): Promise<{
   peerId: string;
-  kind?: 'dm' | 'group';
+  kind?: 'dm' | 'group' | 'channel';
+  canPost?: boolean;
   fan: TelegramFan;
   messages: TelegramMessage[];
   next: { id: string; date: number } | null;
@@ -4186,7 +4191,7 @@ export async function searchTelegramMessages(
   options: { query: string; offset?: number; limit?: number }
 ): Promise<{
   peerId: string;
-  kind?: 'dm' | 'group';
+  kind?: 'dm' | 'group' | 'channel';
   messages: TelegramMessage[];
   nextOffset: number | null;
   hasMore: boolean;

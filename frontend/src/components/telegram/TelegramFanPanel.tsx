@@ -93,8 +93,11 @@ export default function TelegramFanPanel({
 }) {
   const fanId = fan?.telegramUserId || '';
   const isGroup = fan?.kind === 'group';
+  const isChannel = fan?.kind === 'channel';
   const displayName =
-    fan?.nickname?.trim() || fan?.displayName?.trim() || (isGroup ? 'Group' : 'Fan');
+    fan?.nickname?.trim() ||
+    fan?.displayName?.trim() ||
+    (isChannel ? 'Channel' : isGroup ? 'Group' : 'Fan');
 
   const [alias, setAlias] = useState(fan?.nickname || '');
   const [nicknameDraft, setNicknameDraft] = useState(fan?.nickname || '');
@@ -221,7 +224,7 @@ export default function TelegramFanPanel({
   }, [isGroup, creatorId, fanId]);
 
   const loadAssignedLists = useCallback(async () => {
-    if (isGroup || !creatorId || !fanId) {
+    if (isGroup || isChannel || !creatorId || !fanId) {
       setAssignedLists([]);
       return;
     }
@@ -235,7 +238,7 @@ export default function TelegramFanPanel({
     } finally {
       setListsLoading(false);
     }
-  }, [isGroup, creatorId, fanId]);
+  }, [isGroup, isChannel, creatorId, fanId]);
 
   useEffect(() => {
     void loadAssignedLists();
@@ -378,7 +381,7 @@ export default function TelegramFanPanel({
     >
       <div className="h-12 px-3 border-b border-gray-200 dark:border-zinc-800/60 flex items-center justify-between gap-1 shrink-0">
         <p className="text-xs font-semibold text-gray-900 dark:text-white">
-          {isGroup ? 'Group info' : 'Fan info'}
+          {isChannel ? 'Channel info' : isGroup ? 'Group info' : 'Fan info'}
         </p>
         {onClose && (
           <button
@@ -406,6 +409,8 @@ export default function TelegramFanPanel({
               </p>
             ) : fan?.kind === 'group' ? (
               <p className="text-xs text-sky-600">Group</p>
+            ) : fan?.kind === 'channel' ? (
+              <p className="text-xs text-violet-600">Channel</p>
             ) : null}
           </div>
         </div>
@@ -581,7 +586,7 @@ export default function TelegramFanPanel({
             )}
           </section>
 
-          {!isGroup && (
+          {!isGroup && !isChannel && (
             <section>
               <SectionHeading>Lists</SectionHeading>
               {listsLoading && assignedLists.length === 0 ? (

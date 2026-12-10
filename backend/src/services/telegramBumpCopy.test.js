@@ -36,6 +36,7 @@ describe('telegram bump skip', () => {
   it('skips a group or unmessageable fan before any copy is written', () => {
     const quiet = [{ date: new Date(NOW - 3 * BUMP_RECENT_MS).toISOString(), text: 'old', isOutgoing: false }];
     assert.equal(bumpSkipReason({ kind: 'group', messages: quiet, nowMs: NOW }), 'Group chat');
+    assert.equal(bumpSkipReason({ kind: 'channel', messages: quiet, nowMs: NOW }), 'Channel');
     assert.equal(
       bumpSkipReason({ kind: 'dm', messageable: false, messages: quiet, nowMs: NOW }),
       'Not messageable'

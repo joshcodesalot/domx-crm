@@ -557,18 +557,21 @@ router.get(
         return res.status(403).json({ error: 'You do not have access to this chat' });
       }
       const visibleMessages = result.messages.map((msg) => redactMessage(msg, req.user));
-      scheduleHistoryArchive({
-        creatorId: id,
-        platform: 'telegram',
-        platformChatId: result.peerId || peerId,
-        platformFanId: result.fan?.telegramUserId || peerId,
-        fanUsername: result.fan?.username || null,
-        fanLabel: result.fan?.displayName || result.fan?.nickname || '',
-        rawMessages: visibleMessages,
-      });
+      if (result.kind !== 'channel') {
+        scheduleHistoryArchive({
+          creatorId: id,
+          platform: 'telegram',
+          platformChatId: result.peerId || peerId,
+          platformFanId: result.fan?.telegramUserId || peerId,
+          fanUsername: result.fan?.username || null,
+          fanLabel: result.fan?.displayName || result.fan?.nickname || '',
+          rawMessages: visibleMessages,
+        });
+      }
       return res.json({
         peerId: result.peerId,
         kind: result.kind || 'dm',
+        canPost: result.canPost !== false,
         fan: redactFan(result.fan, req.user),
         messages: visibleMessages,
         next: result.next || null,
@@ -614,13 +617,15 @@ router.get(
         offset: Number.isFinite(offsetRaw) && offsetRaw > 0 ? offsetRaw : undefined,
       });
       const visibleMessages = result.messages.map((msg) => redactMessage(msg, req.user));
-      scheduleHistoryArchive({
-        creatorId: id,
-        platform: 'telegram',
-        platformChatId: result.peerId || peerId,
-        platformFanId: peerId,
-        rawMessages: visibleMessages,
-      });
+      if (result.kind !== 'channel') {
+        scheduleHistoryArchive({
+          creatorId: id,
+          platform: 'telegram',
+          platformChatId: result.peerId || peerId,
+          platformFanId: peerId,
+          rawMessages: visibleMessages,
+        });
+      }
       return res.json({
         peerId: result.peerId,
         kind: result.kind || 'dm',

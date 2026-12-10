@@ -17,6 +17,7 @@ const {
   startProgressiveDownload,
   pipeProgressiveMedia,
 } = require('./telegramProgressiveMedia');
+const { describeSelfDestruct } = require('./telegramSelfDestruct');
 const { startHeartbeat, noteTickFailure } = require('./opsEvents');
 
 const DATA_DIR = dataPath('telegram');
@@ -194,9 +195,11 @@ function subscribeUpdates(creatorId, client) {
       messageId,
     });
     const mediaInfo = mediaPlaceholder(msg.media);
+    const destruct = describeSelfDestruct(msg);
     if (
       peerId &&
       messageId != null &&
+      !destruct?.selfDestruct &&
       (isVisualMediaKind(mediaInfo?.kind) || isStickerKind(mediaInfo?.kind))
     ) {
       void prewarmChatThumb(creatorId, peerId, messageId);
@@ -257,7 +260,8 @@ function isInboxPeer(peer) {
     return !peer.isSelf && !peer.isBot;
   }
   if (peer.type === 'chat') {
-    if (peer.chatType === 'channel' || peer.chatType === 'community') return false;
+    if (peer.chatType === 'community') return false;
+    if (peer.chatType === 'channel') return true;
     return Boolean(peer.isGroup);
   }
   return false;
@@ -282,7 +286,7 @@ function isTelegramServicePeer(peer) {
 }
 
 function isTelegramServiceDialog(dialog) {
-  if (!dialog || dialog.kind === 'group') return false;
+  if (!dialog || dialog.kind === 'group' || dialog.kind === 'channel') return false;
   return isTelegramServicePeer({
     type: 'user',
     id: dialog.peerId,
@@ -294,13 +298,26 @@ function isTelegramServiceDialog(dialog) {
 }
 
 function peerKind(peer) {
+  if (peer && peer.type === 'chat' && peer.chatType === 'channel') return 'channel';
   if (peer && peer.type === 'chat' && peer.isGroup) return 'group';
   return 'dm';
 }
 
+function channelAdminCanPost(rights) {
+  if (!rights || typeof rights !== 'object') return false;
+  return rights.postMessages === true || rights.post_messages === true;
+}
+
+function peerCanPost(peer) {
+  if (!peer || peerKind(peer) !== 'channel') return true;
+  if (peer.isCreator) return true;
+  return channelAdminCanPost(peer.adminRights);
+}
+
 function peerCanBeMessaged(peer) {
   if (!peer) return true;
-  if (isTelegramServicePeer(peer) || peerKind(peer) === 'group') return false;
+  const kind = peerKind(peer);
+  if (isTelegramServicePeer(peer) || kind === 'group' || kind === 'channel') return false;
   if (peer.isBot || peer.bot || peer.type === 'bot') return false;
   if (peer.deleted || peer.isDeleted) return false;
   return true;
@@ -309,6 +326,7 @@ function peerCanBeMessaged(peer) {
 function peerTitle(peer) {
   if (!peer) return 'Fan';
   if (peer.type === 'chat') {
+    if (peer.chatType === 'channel') return peer.title || peer.displayName || 'Channel';
     return peer.title || peer.displayName || 'Group';
   }
   return peer.displayName || peer.firstName || 'Fan';
@@ -478,9 +496,12 @@ function messageIsDeleted(msg) {
 function serializeMessage(msg) {
   if (!msg) return null;
   const text = typeof msg.text === 'string' ? msg.text : '';
+  const destruct = describeSelfDestruct(msg);
   const mediaInfo = mediaPlaceholder(msg.media);
   const sender = msg.sender;
   const fileName = mediaFileName(msg.media);
+  const signature =
+    typeof msg.signature === 'string' && msg.signature.trim() ? msg.signature.trim() : null;
   return {
     id: String(msg.id),
     peerId: String(msg.chat?.id || ''),
@@ -488,9 +509,16 @@ function serializeMessage(msg) {
     deleted: messageIsDeleted(msg),
     date: msg.date instanceof Date ? msg.date.toISOString() : null,
     text,
-    kind: mediaInfo?.kind || (text ? 'text' : 'empty'),
-    placeholder: text ? null : mediaInfo?.text || null,
-    hasMedia: Boolean(mediaInfo),
+    kind: mediaInfo?.kind || destruct?.kind || (text ? 'text' : 'empty'),
+    placeholder: text ? null : destruct?.placeholder || mediaInfo?.text || null,
+    hasMedia: Boolean(mediaInfo) && !destruct?.expired,
+    ...(destruct
+      ? {
+          selfDestruct: true,
+          ...(destruct.expired ? { selfDestructExpired: true } : {}),
+          ttlSeconds: destruct.ttlSeconds,
+        }
+      : {}),
     duration: mediaDuration(msg.media),
     fileName: fileName || null,
     stickerSource: mediaInfo?.kind === 'sticker' ? stickerSourceType(msg.media) : null,
@@ -498,6 +526,7 @@ function serializeMessage(msg) {
     senderName: senderDisplayName(sender),
     senderUsername: sender?.username || null,
     senderAvatarUrl: null,
+    ...(signature ? { signature } : {}),
     reactions: serializeReactions(msg),
     replyTo: serializeReplyTo(msg),
   };
@@ -1847,6 +1876,7 @@ async function listMessages(
     peerId: String(numericId),
     ...(selfId ? { selfId } : {}),
     kind,
+    canPost: peerCanPost(peer),
     messageable: peerCanBeMessaged(peer),
     ...(readOutboxMaxId != null ? { readOutboxMaxId } : {}),
     fan: {
@@ -2640,6 +2670,71 @@ async function writeVaultThumbFromMedia(creatorId, client, savedMessageId, media
   return ensureJpegThumb(dest);
 }
 
+async function writeChatThumbFromFile(srcPath, destPath) {
+  if (!srcPath || !destPath) return false;
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  const tmp = `${destPath}.${Date.now()}.tmp`;
+  try {
+    await sharp(srcPath, { failOn: 'none' })
+      .rotate()
+      .resize(320, 320, { fit: 'cover' })
+      .jpeg({ quality: 80 })
+      .toFile(tmp);
+    if (!fs.existsSync(tmp) || !fs.statSync(tmp).size || !fileLooksLikeJpeg(tmp)) {
+      return false;
+    }
+    fs.copyFileSync(tmp, destPath);
+    return true;
+  } catch (err) {
+    console.warn('[telegram] Self-destruct thumb failed:', err.message || err);
+    return false;
+  } finally {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function downloadSelfDestructMedia({
+  client,
+  location,
+  destPath,
+  thumbPath,
+  mimeType,
+  kind,
+  cacheKey,
+  acquireSlot = true,
+}) {
+  const work = (async () => {
+    if (acquireSlot) await acquireMediaDownloadSlot();
+    try {
+      if (!cachedFileReady(destPath)) {
+        const saved = await downloadLocationToFile(client, location, destPath);
+        if (!saved) {
+          throw new TelegramWorkerError(
+            kind === 'video' ? 'Video self-destructed' : 'Photo self-destructed',
+            410
+          );
+        }
+      }
+      if (thumbPath && !cachedJpegReady(thumbPath)) {
+        await writeChatThumbFromFile(destPath, thumbPath);
+      }
+      return { filePath: destPath, mimeType, kind };
+    } finally {
+      if (acquireSlot) releaseMediaDownloadSlot();
+    }
+  })();
+  mediaInFlight.set(cacheKey, work);
+  try {
+    return { file: await work };
+  } finally {
+    if (mediaInFlight.get(cacheKey) === work) mediaInFlight.delete(cacheKey);
+  }
+}
+
 async function downloadLocationToFile(client, location, destPath) {
   if (!client || !location || !destPath) return false;
   const tmp = path.join(
@@ -2693,6 +2788,39 @@ async function fetchAndCacheMessageMedia(creatorId, peerId, messageId, variant) 
     throw new TelegramWorkerError('Message not found', 404);
   }
   const media = msg.media;
+  const destruct = describeSelfDestruct(msg);
+  if (destruct?.selfDestruct) {
+    if (destruct.expired || !media) {
+      throw new TelegramWorkerError(destruct.placeholder, 410);
+    }
+    if (wantThumb) {
+      const thumb = chatThumbAbs(creatorId, peerId, messageId);
+      if (cachedJpegReady(thumb)) {
+        return { filePath: thumb, mimeType: 'image/jpeg', kind: 'photo' };
+      }
+      throw new TelegramWorkerError('Self-destructing media has not been opened', 409);
+    }
+    const location = pickMediaFull(media);
+    if (!location) {
+      throw new TelegramWorkerError(destruct.placeholder, 410);
+    }
+    const destructKind = destruct.kind === 'video' ? 'video' : 'photo';
+    const mimeType = guessMediaMime(destructKind, 'full', media);
+    const ext = destructKind === 'photo' ? 'jpg' : fullMediaExt(destructKind, mimeType);
+    const downloaded = await downloadSelfDestructMedia({
+      client,
+      location,
+      destPath: vaultCacheAbs(
+        vaultCacheRel(creatorId, String(peerId), `${messageId}_full.${ext}`)
+      ),
+      thumbPath: chatThumbAbs(creatorId, peerId, messageId),
+      mimeType,
+      kind: destructKind,
+      cacheKey: fullMediaCacheKey(creatorId, peerId, messageId),
+      acquireSlot: false,
+    });
+    return downloaded.file;
+  }
   const kind =
     (isChatGifMedia(media) ? 'gif' : null) ||
     (isChatVideoMedia(media) ? 'video' : null) ||
@@ -2744,13 +2872,29 @@ async function fetchAndCacheMessageMedia(creatorId, peerId, messageId, variant) 
   };
 }
 
+async function awaitCachedSelfDestructThumb(creatorId, peerId, messageId) {
+  const dest = chatThumbAbs(creatorId, peerId, messageId);
+  if (cachedJpegReady(dest)) {
+    return { filePath: dest, mimeType: 'image/jpeg', kind: 'photo' };
+  }
+  const fullPending = mediaInFlight.get(fullMediaCacheKey(creatorId, peerId, messageId));
+  if (!fullPending) return null;
+  try {
+    await fullPending;
+  } catch {
+    // The full download reports its own error to the opener.
+  }
+  if (cachedJpegReady(dest)) {
+    return { filePath: dest, mimeType: 'image/jpeg', kind: 'photo' };
+  }
+  return null;
+}
+
 async function getCachedMessageMedia(creatorId, peerId, messageId, variant) {
   const wantThumb = variant !== 'full';
   if (wantThumb) {
-    const dest = chatThumbAbs(creatorId, peerId, messageId);
-    if (cachedJpegReady(dest)) {
-      return { filePath: dest, mimeType: 'image/jpeg', kind: 'photo' };
-    }
+    const ready = await awaitCachedSelfDestructThumb(creatorId, peerId, messageId);
+    if (ready) return ready;
   } else {
     const cached = findCachedFullMedia(creatorId, peerId, messageId);
     if (cached) return cached;
@@ -2764,10 +2908,8 @@ async function getCachedMessageMedia(creatorId, peerId, messageId, variant) {
     await acquireMediaDownloadSlot();
     try {
       if (wantThumb) {
-        const dest = chatThumbAbs(creatorId, peerId, messageId);
-        if (cachedJpegReady(dest)) {
-          return { filePath: dest, mimeType: 'image/jpeg', kind: 'photo' };
-        }
+        const ready = await awaitCachedSelfDestructThumb(creatorId, peerId, messageId);
+        if (ready) return ready;
       } else {
         const cached = findCachedFullMedia(creatorId, peerId, messageId);
         if (cached) return cached;
@@ -2877,6 +3019,27 @@ async function startChatVideoDownload(creatorId, peerId, messageId, cacheKey) {
   const ready = findCachedFullMedia(creatorId, peerId, messageId);
   if (ready) return { file: ready };
   const location = pickMediaFull(media);
+  const destruct = describeSelfDestruct(msg);
+  if (destruct?.expired || (destruct?.selfDestruct && !location)) {
+    throw new TelegramWorkerError(destruct.placeholder || 'Photo self-destructed', 410);
+  }
+  if (destruct?.selfDestruct) {
+    const destructKind = destruct.kind === 'video' ? 'video' : kind === 'photo' ? 'photo' : kind;
+    const destructMime = guessMediaMime(destructKind, 'full', media);
+    const destructExt =
+      destructKind === 'photo' ? 'jpg' : fullMediaExt(destructKind, destructMime);
+    return downloadSelfDestructMedia({
+      client,
+      location,
+      destPath: vaultCacheAbs(
+        vaultCacheRel(creatorId, String(peerId), `${messageId}_full.${destructExt}`)
+      ),
+      thumbPath: chatThumbAbs(creatorId, peerId, messageId),
+      mimeType: destructMime,
+      kind: destructKind,
+      cacheKey,
+    });
+  }
   if (!location) {
     throw new TelegramWorkerError('No media on this message', 404);
   }
@@ -3007,6 +3170,7 @@ function scheduleChatThumbPrewarm(creatorId, peerId, messages) {
         msg &&
         msg.hasMedia &&
         msg.id &&
+        !msg.selfDestruct &&
         (isVisualMediaKind(msg.kind) || isStickerKind(msg.kind))
     )
     .map((msg) => msg.id);

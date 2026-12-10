@@ -170,6 +170,7 @@ function bumpSkipReason({
   windowMs = BUMP_RECENT_MS,
 } = {}) {
   if (kind === 'group') return 'Group chat';
+  if (kind === 'channel') return 'Channel';
   if (service) return 'Service chat';
   if (messageable === false) return 'Not messageable';
   if (isRecentChat(messages, nowMs, windowMs)) return 'Recent conversation';

@@ -21,15 +21,27 @@ function canSeeTelegramServiceChats(user) {
   return SERVICE_CHAT_ROLES.has(user?.role);
 }
 
+function normalizedFanKind(kind) {
+  if (kind === 'group' || kind === 'channel') return kind;
+  return 'dm';
+}
+
+function fanKindLabel(kind) {
+  if (kind === 'group') return 'Group';
+  if (kind === 'channel') return 'Channel';
+  return 'Fan';
+}
+
 function redactFan(fan, user) {
   if (!fan || typeof fan !== 'object') return fan;
-  const kind = fan.kind === 'group' ? 'group' : 'dm';
+  const kind = normalizedFanKind(fan.kind);
   const avatarUrl = fan.avatarUrl || null;
+  const displayName = fan.displayName || fanKindLabel(kind);
   if (canViewFanUsername(user)) {
     return {
       telegramUserId: fan.telegramUserId,
       kind,
-      displayName: fan.displayName || (kind === 'group' ? 'Group' : 'Fan'),
+      displayName,
       nickname: fan.nickname || '',
       notes: fan.notes || '',
       username: fan.username || null,
@@ -40,7 +52,7 @@ function redactFan(fan, user) {
   return {
     telegramUserId: fan.telegramUserId,
     kind,
-    displayName: fan.displayName || (kind === 'group' ? 'Group' : 'Fan'),
+    displayName,
     nickname: fan.nickname || '',
     notes: fan.notes || '',
     hasUsername: Boolean(fan.username),

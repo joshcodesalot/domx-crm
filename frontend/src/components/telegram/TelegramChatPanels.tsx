@@ -824,7 +824,9 @@ export function TelegramChatList({
             stripModelTokens(dialog.lastMessage?.text || '') ||
             dialog.lastMessage?.placeholder ||
             '';
-          const isGroup = (dialog.kind || dialog.fan?.kind) === 'group';
+          const dialogKind = dialog.kind || dialog.fan?.kind;
+          const isGroup = dialogKind === 'group';
+          const isChannel = dialogKind === 'channel';
           const ago = formatRelativeAgo(dialog.lastMessage?.date);
           return (
             <button
@@ -868,6 +870,11 @@ export function TelegramChatList({
                     {isGroup ? (
                       <span className="mr-1.5 text-[10px] uppercase tracking-wide text-sky-600">
                         Group
+                      </span>
+                    ) : null}
+                    {isChannel ? (
+                      <span className="mr-1.5 text-[10px] uppercase tracking-wide text-violet-600">
+                        Channel
                       </span>
                     ) : null}
                     {preview || '—'}
@@ -965,6 +972,16 @@ export function TelegramChatThread({
   const [chatMediaPreview, setChatMediaPreview] = useState<TelegramMessage | null>(
     null
   );
+  const [canPost, setCanPost] = useState(true);
+  const [openedSelfDestructIds, setOpenedSelfDestructIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [expiredSelfDestructIds, setExpiredSelfDestructIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [openingSelfDestructId, setOpeningSelfDestructId] = useState<string | null>(
+    null
+  );
   const [generateSessionOpen, setGenerateSessionOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -1004,6 +1021,8 @@ export function TelegramChatThread({
   const typingIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showUsername = canSeeFanUsername(user?.role);
   const isGroup = fan?.kind === 'group';
+  const isChannel = fan?.kind === 'channel';
+  const peerNoun = isChannel ? 'Channel' : isGroup ? 'Group' : 'Fan';
 
   useEffect(() => {
     const sync = () => {
@@ -1070,6 +1089,10 @@ export function TelegramChatThread({
     setPendingScriptVaultMedia(null);
     setAppliedScriptId(null);
     setChatMediaPreview(null);
+    setCanPost(true);
+    setOpenedSelfDestructIds(new Set());
+    setExpiredSelfDestructIds(new Set());
+    setOpeningSelfDestructId(null);
     setGenerateSessionOpen(false);
     setReactingMessageId(null);
     setReactionPickerId(null);
@@ -1129,6 +1152,7 @@ export function TelegramChatThread({
             kind: result.kind || result.fan.kind || 'dm',
           });
         }
+        if (!append) setCanPost(result.canPost !== false);
         const incoming = result.messages || [];
         const hasMore =
           result.hasMore != null
@@ -1518,7 +1542,7 @@ export function TelegramChatThread({
     const text = draft.trim();
     const attached = vaultItems;
     const replyToMessageId = replyTarget?.id;
-    if ((!text && attached.length === 0) || sending || translatingOutgoing) return;
+    if ((!text && attached.length === 0) || sending || translatingOutgoing || !canPost) return;
     cancelTelegramTyping();
     setSending(true);
     setError(null);
@@ -1819,6 +1843,40 @@ export function TelegramChatThread({
     return new Set(ids);
   }, [messages, autoTranslateHistory, manualTranslateOnlyIds]);
 
+  async function openSelfDestruct(msg: TelegramMessage) {
+    if (openingSelfDestructId || expiredSelfDestructIds.has(msg.id)) return;
+    setOpeningSelfDestructId(msg.id);
+    try {
+      const url = telegramChatMediaUrl(creatorId, peerId, msg.id, 'full');
+      const response = await fetch(url);
+      if (response.status === 410 || response.status === 404) {
+        setExpiredSelfDestructIds((prev) => {
+          const next = new Set(prev);
+          next.add(msg.id);
+          return next;
+        });
+        return;
+      }
+      if (!response.ok) {
+        setError(
+          msg.kind === 'video' ? 'Could not open this video' : 'Could not open this photo'
+        );
+        return;
+      }
+      await response.body?.cancel().catch(() => undefined);
+      setOpenedSelfDestructIds((prev) => {
+        const next = new Set(prev);
+        next.add(msg.id);
+        return next;
+      });
+      setChatMediaPreview(msg);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not open this photo');
+    } finally {
+      setOpeningSelfDestructId((current) => (current === msg.id ? null : current));
+    }
+  }
+
   return (
     <div className="flex-1 flex h-full min-w-0 min-h-0 overflow-hidden relative">
       <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden chatter-thread-bg relative">
@@ -1826,14 +1884,16 @@ export function TelegramChatThread({
       <div className="h-16 px-4 border-b border-gray-200 dark:border-zinc-800/60 flex items-center justify-between gap-3 bg-white/80 dark:bg-zinc-950/80 relative z-10 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <TelegramFanAvatar
-            name={fanLabel(fan, isGroup ? 'Group' : 'Fan')}
+            name={fanLabel(fan, peerNoun)}
             avatarUrl={fan?.avatarUrl}
           />
           <div className="min-w-0">
             <p className="text-sm font-semibold text-gray-900 dark:text-white truncate">
-              {fanLabel(fan, isGroup ? 'Group' : 'Fan')}
+              {fanLabel(fan, peerNoun)}
             </p>
-            {isGroup ? (
+            {isChannel ? (
+              <p className="text-xs text-violet-600 truncate">Channel</p>
+            ) : isGroup ? (
               <p className="text-xs text-sky-600 truncate">Group</p>
             ) : showUsername && fan?.username ? (
               <p className="text-xs text-gray-500 dark:text-zinc-500 truncate">@{fan.username}</p>
@@ -1842,6 +1902,7 @@ export function TelegramChatThread({
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           <GermanTimeClock />
+          {!isChannel && (
           <button
             type="button"
             onClick={() => setGenerateSessionOpen(true)}
@@ -1855,6 +1916,7 @@ export function TelegramChatThread({
             <Sparkles className="w-3.5 h-3.5" />
             Generate session
           </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -1981,7 +2043,7 @@ export function TelegramChatThread({
                           <p className="text-[11px] font-medium text-gray-600 dark:text-zinc-300 truncate">
                             {msg.isOutgoing
                               ? 'You'
-                              : msg.senderName || fanLabel(fan, isGroup ? 'Group' : 'Fan')}
+                              : msg.senderName || fanLabel(fan, peerNoun)}
                           </p>
                           <p className="text-[10px] text-gray-400 shrink-0">
                             {formatTime(msg.date, staffTimeZone)}
@@ -2044,13 +2106,23 @@ export function TelegramChatThread({
             ? messageSenders[`telegram:${msg.id}`]
             : undefined;
           const readMark =
-            msg.isOutgoing && !msg.deleted && !isGroup
+            msg.isOutgoing && !msg.deleted && !isGroup && !isChannel
               ? outgoingReadMark(msg.id, readOutboxMaxId)
               : null;
           const unsentBy = messageUnsends[msg.id]?.unsentByUserName;
           const canUnsend =
             msg.isOutgoing && !msg.deleted && !telegramMessageIsLocked(massLocks, msg.id);
           const deleting = deletingMessageId === msg.id;
+          const selfDestructExpired =
+            Boolean(msg.selfDestructExpired) || expiredSelfDestructIds.has(msg.id);
+          const selfDestructClosed =
+            Boolean(msg.selfDestruct) &&
+            !selfDestructExpired &&
+            !openedSelfDestructIds.has(msg.id);
+          const selfDestructOpened =
+            Boolean(msg.selfDestruct) &&
+            !selfDestructExpired &&
+            openedSelfDestructIds.has(msg.id);
           const clusterKey = senderClusterKey(msg);
           const prevKey = index > 0 ? senderClusterKey(messages[index - 1]) : null;
           const nextKey =
@@ -2218,7 +2290,7 @@ export function TelegramChatThread({
                             msg.replyTo,
                             quotedOriginal,
                             creator?.displayName,
-                            fanLabel(fan, isGroup ? 'Group' : 'Fan')
+                            fanLabel(fan, peerNoun)
                           )}
                           onJump={
                             quotedOriginal
@@ -2227,7 +2299,60 @@ export function TelegramChatThread({
                           }
                         />
                       )}
-                      {messageHasVisualMedia(msg) && (
+                      {isChannel && msg.signature ? (
+                        <p
+                          className={`text-[11px] font-medium mb-1 ${
+                            msg.isOutgoing && !msg.deleted ? 'text-white/80' : 'text-violet-600'
+                          }`}
+                        >
+                          {msg.signature}
+                        </p>
+                      ) : null}
+                      {selfDestructExpired && (msg.kind === 'photo' || msg.kind === 'video') && (
+                        <p
+                          className={`mb-2 text-xs italic ${
+                            msg.isOutgoing && !msg.deleted ? 'text-white/80' : 'text-gray-500 dark:text-zinc-400'
+                          }`}
+                        >
+                          {msg.kind === 'video' ? 'Video self-destructed' : 'Photo self-destructed'}
+                        </p>
+                      )}
+                      {selfDestructClosed && (
+                        <button
+                          type="button"
+                          onClick={() => void openSelfDestruct(msg)}
+                          disabled={openingSelfDestructId === msg.id}
+                          className={`mb-2 inline-flex items-center gap-2 rounded-lg border border-dashed px-3 py-2 text-xs font-medium disabled:opacity-60 ${
+                            msg.isOutgoing && !msg.deleted
+                              ? 'border-white/40 text-white'
+                              : 'border-gray-300 dark:border-zinc-600 text-gray-700 dark:text-zinc-200'
+                          }`}
+                        >
+                          {openingSelfDestructId === msg.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : msg.kind === 'video' ? (
+                            <Play className="w-4 h-4" />
+                          ) : (
+                            <ImageIcon className="w-4 h-4" />
+                          )}
+                          {msg.kind === 'video' ? 'View video' : 'View photo'}
+                        </button>
+                      )}
+                      {selfDestructOpened && msg.kind === 'video' && (
+                        <button
+                          type="button"
+                          onClick={() => setChatMediaPreview(msg)}
+                          className="mb-2 flex h-24 w-36 items-center justify-center rounded-lg bg-black/30"
+                          aria-label="Play video"
+                        >
+                          <span className="w-10 h-10 rounded-full bg-black/50 flex items-center justify-center">
+                            <Play className="w-5 h-5 ml-0.5 text-white" />
+                          </span>
+                        </button>
+                      )}
+                      {messageHasVisualMedia(msg) &&
+                        !msg.selfDestruct &&
+                        !selfDestructExpired && (
                         <button
                           type="button"
                           onClick={() => setChatMediaPreview(msg)}
@@ -2249,6 +2374,23 @@ export function TelegramChatThread({
                               </span>
                             </span>
                           )}
+                        </button>
+                      )}
+                      {selfDestructOpened && msg.kind !== 'video' && messageHasVisualMedia(msg) && (
+                        <button
+                          type="button"
+                          onClick={() => setChatMediaPreview(msg)}
+                          className="mb-2 relative block overflow-hidden rounded-lg"
+                          aria-label="Open image"
+                        >
+                          <TelegramChatThumb
+                            src={telegramChatMediaUrl(
+                              creatorId,
+                              peerId,
+                              msg.id,
+                              'thumb'
+                            )}
+                          />
                         </button>
                       )}
                       {messageHasPlayableAudio(msg) && (
@@ -2402,7 +2544,7 @@ export function TelegramChatThread({
                   {messageAuthorName(
                     replyTarget,
                     creator?.displayName,
-                    fanLabel(fan, isGroup ? 'Group' : 'Fan')
+                    fanLabel(fan, peerNoun)
                   )}
                 </p>
                 <p className="text-xs text-gray-500 dark:text-zinc-400 truncate">
@@ -2466,8 +2608,14 @@ export function TelegramChatThread({
           </p>
         )}
 
+        {!canPost && (
+          <p className="text-xs text-gray-500 dark:text-zinc-500 mb-2">
+            Only channel admins can post
+          </p>
+        )}
+
         <QuickEmojiBar
-          disabled={sending || translatingOutgoing}
+          disabled={sending || translatingOutgoing || !canPost}
           onInsert={(emoji) => setDraft((d) => d + emoji)}
           trailing={
             <div className="flex items-center gap-0.5">
@@ -2476,7 +2624,7 @@ export function TelegramChatThread({
                 platform="telegram"
                 fanId={fan?.telegramUserId || peerId}
                 canManage={canManageScripts}
-                disabled={sending || translatingOutgoing}
+                disabled={sending || translatingOutgoing || !canPost}
                 onApply={applyScriptToComposer}
                 onRequestVaultPick={openVaultForScript}
                 pendingVaultMedia={pendingScriptVaultMedia}
@@ -2491,7 +2639,8 @@ export function TelegramChatThread({
           <button
             type="button"
             onClick={openVault}
-            className="p-2 rounded-xl text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-zinc-800 transition-colors shrink-0"
+            disabled={!canPost}
+            className="p-2 rounded-xl text-gray-500 dark:text-zinc-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-zinc-800 transition-colors shrink-0 disabled:opacity-40"
             title="Open Media Vault"
             aria-label="Open vault"
           >
@@ -2500,21 +2649,21 @@ export function TelegramChatThread({
           <TelegramStickerPicker
             creatorId={creatorId}
             peerId={peerId}
-            disabled={sending || translatingOutgoing}
+            disabled={sending || translatingOutgoing || !canPost}
             replyToMessageId={replyTarget?.id}
             onSent={(message) => handleQuickMediaSent(message, 'sticker')}
           />
           <TelegramGifPicker
             creatorId={creatorId}
             peerId={peerId}
-            disabled={sending || translatingOutgoing}
+            disabled={sending || translatingOutgoing || !canPost}
             replyToMessageId={replyTarget?.id}
             onSent={(message) => handleQuickMediaSent(message, 'gif')}
           />
           <textarea
             ref={setDraftInputRef}
             value={draft}
-            disabled={sending || translatingOutgoing}
+            disabled={sending || translatingOutgoing || !canPost}
             onChange={(e) => {
               const next = e.target.value;
               setDraft(next);
@@ -2532,7 +2681,9 @@ export function TelegramChatThread({
             }}
             rows={1}
             placeholder={
-              autoTranslateOutgoing
+              !canPost
+                ? 'Only channel admins can post'
+                : autoTranslateOutgoing
                 ? 'Type a message… (Auto-translates to German)'
                 : 'Type a message…'
             }
@@ -2544,6 +2695,7 @@ export function TelegramChatThread({
             disabled={
               sending ||
               translatingOutgoing ||
+              !canPost ||
               (!draft.trim() && vaultItems.length === 0)
             }
             className="p-3 mb-0.5 rounded-xl bg-domx-600 text-white hover:bg-domx-500 transition-all shadow-lg shadow-domx-600/20 shrink-0 transform hover:scale-105 active:scale-95 disabled:opacity-40 disabled:hover:scale-100"
@@ -2560,8 +2712,8 @@ export function TelegramChatThread({
       {generateSessionOpen && (
         <TelegramSextingSessionModal
           groupPeerId={peerId}
-          groupLabel={fanLabel(fan, isGroup ? 'Group' : 'Fan')}
-          defaultFanName={fanLabel(fan, isGroup ? 'Group' : 'Fan')}
+          groupLabel={fanLabel(fan, peerNoun)}
+          defaultFanName={fanLabel(fan, peerNoun)}
           defaultCreatorIds={creatorId ? [creatorId] : []}
           lockCreators={!isGroup}
           onClose={() => setGenerateSessionOpen(false)}
@@ -2604,18 +2756,26 @@ export function TelegramChatThread({
               ? 'video'
               : 'picture'
           }
-          poster={telegramChatMediaUrl(
-            creatorId,
-            peerId,
-            chatMediaPreview.id,
-            'thumb'
-          )}
-          fallbackUrl={telegramChatMediaUrl(
-            creatorId,
-            peerId,
-            chatMediaPreview.id,
-            'thumb'
-          )}
+          poster={
+            chatMediaPreview.selfDestruct
+              ? undefined
+              : telegramChatMediaUrl(
+                  creatorId,
+                  peerId,
+                  chatMediaPreview.id,
+                  'thumb'
+                )
+          }
+          fallbackUrl={
+            chatMediaPreview.selfDestruct
+              ? undefined
+              : telegramChatMediaUrl(
+                  creatorId,
+                  peerId,
+                  chatMediaPreview.id,
+                  'thumb'
+                )
+          }
           onClose={() => setChatMediaPreview(null)}
         />
       )}

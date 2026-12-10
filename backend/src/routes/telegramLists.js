@@ -129,8 +129,16 @@ async function assertAssignableFan(creatorId, telegramUserId) {
     );
     row = inserted.rows[0];
   }
-  if (row.kind === 'group') {
-    return { error: { status: 400, message: 'Groups cannot be added to lists' } };
+  if (row.kind === 'group' || row.kind === 'channel') {
+    return {
+      error: {
+        status: 400,
+        message:
+          row.kind === 'channel'
+            ? 'Channels cannot be added to lists'
+            : 'Groups cannot be added to lists',
+      },
+    };
   }
   return { fan: row };
 }

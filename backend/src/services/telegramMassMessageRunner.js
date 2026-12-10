@@ -216,7 +216,7 @@ async function stopBumpCreator(creatorId) {
 }
 
 function isServiceOrGroup(peerId, kind) {
-  if (kind === 'group') return true;
+  if (kind === 'group' || kind === 'channel') return true;
   return isTelegramServiceDialog({ peerId, kind: 'dm' });
 }
 
