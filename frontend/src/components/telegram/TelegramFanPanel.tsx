@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { DEFAULT_FAN_NOTES_TEMPLATE } from '@/components/maloum/MaloumFanPanel';
+import { fanCountry } from '@/components/telegram/fanCountry';
 import {
   getTelegramFanLists,
   getTelegramGroupMembers,
@@ -98,6 +99,7 @@ export default function TelegramFanPanel({
     fan?.nickname?.trim() ||
     fan?.displayName?.trim() ||
     (isChannel ? 'Channel' : isGroup ? 'Group' : 'Fan');
+  const country = !isGroup && !isChannel ? fanCountry(fan) : null;
 
   const [alias, setAlias] = useState(fan?.nickname || '');
   const [nicknameDraft, setNicknameDraft] = useState(fan?.nickname || '');
@@ -416,6 +418,15 @@ export default function TelegramFanPanel({
         </div>
 
         <div className="p-4 space-y-5">
+          {country ? (
+            <section>
+              <SectionHeading>Country</SectionHeading>
+              <p className="text-sm text-gray-900 dark:text-white">
+                <span aria-hidden="true">{country.flag} </span>
+                {country.countryName}
+              </p>
+            </section>
+          ) : null}
           {isGroup && (
             <section>
               <div className="flex items-center justify-between mb-2">

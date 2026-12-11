@@ -32,11 +32,21 @@ function fanKindLabel(kind) {
   return 'Fan';
 }
 
+function publicCountry(fan, kind) {
+  if (kind !== 'dm') return {};
+  const countryCode =
+    typeof fan.countryCode === 'string' ? fan.countryCode.trim().toUpperCase() : '';
+  const countryName = typeof fan.countryName === 'string' ? fan.countryName.trim() : '';
+  if (!/^[A-Z]{2}$/.test(countryCode) || !countryName) return {};
+  return { countryCode, countryName };
+}
+
 function redactFan(fan, user) {
   if (!fan || typeof fan !== 'object') return fan;
   const kind = normalizedFanKind(fan.kind);
   const avatarUrl = fan.avatarUrl || null;
   const displayName = fan.displayName || fanKindLabel(kind);
+  const country = publicCountry(fan, kind);
   if (canViewFanUsername(user)) {
     return {
       telegramUserId: fan.telegramUserId,
@@ -47,6 +57,7 @@ function redactFan(fan, user) {
       username: fan.username || null,
       hasUsername: Boolean(fan.username),
       avatarUrl,
+      ...country,
     };
   }
   return {
@@ -57,6 +68,7 @@ function redactFan(fan, user) {
     notes: fan.notes || '',
     hasUsername: Boolean(fan.username),
     avatarUrl,
+    ...country,
   };
 }
 
@@ -88,9 +100,18 @@ function redactMessage(msg, user) {
 
 function redactDialog(dialog, user) {
   if (!dialog) return dialog;
-  const { username, user: nestedUser, lastMessage, ...rest } = dialog;
+  const {
+    username,
+    user: nestedUser,
+    lastMessage,
+    phone,
+    phoneNumber,
+    ...rest
+  } = dialog;
   void username;
   void nestedUser;
+  void phone;
+  void phoneNumber;
   return {
     ...rest,
     lastMessage: lastMessage ? redactMessage(lastMessage, user) : lastMessage,
@@ -103,6 +124,8 @@ function redactDialog(dialog, user) {
         notes: dialog.notes,
         username: dialog.username,
         avatarUrl: dialog.avatarUrl,
+        countryCode: dialog.countryCode,
+        countryName: dialog.countryName,
       },
       user
     ),

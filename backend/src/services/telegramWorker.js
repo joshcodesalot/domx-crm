@@ -18,6 +18,14 @@ const {
   pipeProgressiveMedia,
 } = require('./telegramProgressiveMedia');
 const { describeSelfDestruct } = require('./telegramSelfDestruct');
+const { countryFromPhone } = require('./telegramPhoneCountry');
+const {
+  isStickerMedia,
+  stickerSourceType,
+  sniffStickerFile,
+  stickerMimeForSniff,
+  stickerCacheMatchesMime,
+} = require('./telegramStickers');
 const { startHeartbeat, noteTickFailure } = require('./opsEvents');
 
 const DATA_DIR = dataPath('telegram');
@@ -365,15 +373,16 @@ function isStickerKind(kind) {
   return kind === 'sticker';
 }
 
-function stickerSourceType(media) {
+function dmCountryFields(peer, kind) {
+  if (kind !== 'dm') return {};
+  const country = countryFromPhone(peer && (peer.phoneNumber || peer.phone));
+  return country || {};
+}
+
+function stickerEmoji(media) {
   if (!media || typeof media !== 'object') return null;
-  const raw = String(media.sourceType || '').toLowerCase();
-  if (raw === 'static' || raw === 'animated' || raw === 'video') return raw;
-  const mime = mediaMime(media);
-  if (mime === 'application/x-tgsticker') return 'animated';
-  if (mime === 'video/webm' || mime.startsWith('video/')) return 'video';
-  if (String(media.type || '').toLowerCase() === 'sticker') return 'static';
-  return null;
+  const emoji = media.emoji || media.alt;
+  return typeof emoji === 'string' && emoji.trim() ? emoji.trim() : null;
 }
 
 function isChatVideoMedia(media) {
@@ -404,13 +413,20 @@ function mediaPlaceholder(media) {
   const type = media && typeof media === 'object' ? media.type : null;
   if (type === 'photo') return { kind: 'photo', text: 'Photo' };
   if (isChatGifMedia(media)) return { kind: 'gif', text: 'GIF' };
+  if (isStickerMedia(media)) return { kind: 'sticker', text: 'Sticker' };
   if (isChatVideoMedia(media)) return { kind: 'video', text: 'Video' };
   if (type === 'voice') return { kind: 'voice', text: 'Voice note' };
   if (type === 'audio' || isChatAudioMedia(media)) return { kind: 'audio', text: 'Audio' };
-  if (type === 'sticker') return { kind: 'sticker', text: 'Sticker' };
   if (type === 'document') return { kind: 'document', text: 'File' };
   if (type) return { kind: 'media', text: 'Media' };
   return null;
+}
+
+function resolvedMediaKind(media) {
+  if (isChatGifMedia(media)) return 'gif';
+  if (isStickerMedia(media)) return 'sticker';
+  if (isChatVideoMedia(media)) return 'video';
+  return mediaPlaceholder(media)?.kind || vaultKindFromMedia(media) || null;
 }
 
 function mediaDuration(media) {
@@ -522,6 +538,7 @@ function serializeMessage(msg) {
     duration: mediaDuration(msg.media),
     fileName: fileName || null,
     stickerSource: mediaInfo?.kind === 'sticker' ? stickerSourceType(msg.media) : null,
+    stickerEmoji: mediaInfo?.kind === 'sticker' ? stickerEmoji(msg.media) : null,
     senderId: sender?.id != null ? String(sender.id) : null,
     senderName: senderDisplayName(sender),
     senderUsername: sender?.username || null,
@@ -612,6 +629,7 @@ const FULL_CACHE_EXTS = [
   { ext: 'wav', mimeType: 'audio/wav', kind: 'audio' },
   { ext: 'weba', mimeType: 'audio/webm', kind: 'audio' },
   { ext: 'webp', mimeType: 'image/webp', kind: 'sticker' },
+  { ext: 'png', mimeType: 'image/png', kind: 'sticker' },
   { ext: 'tgs', mimeType: 'application/x-tgsticker', kind: 'sticker' },
   { ext: 'gif', mimeType: 'image/gif', kind: 'gif' },
 ];
@@ -620,14 +638,24 @@ function cachedFileReady(filePath) {
   return isServableCacheFile(filePath);
 }
 
+function dropMismatchedStickerCache(filePath, mimeType) {
+  if (stickerCacheMatchesMime(filePath, mimeType)) return false;
+  try {
+    fs.unlinkSync(filePath);
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
 function findCachedFullMedia(creatorId, peerId, messageId) {
   for (const { ext, mimeType, kind } of FULL_CACHE_EXTS) {
     const dest = vaultCacheAbs(
       vaultCacheRel(creatorId, String(peerId), `${messageId}_full.${ext}`)
     );
-    if (cachedFileReady(dest)) {
-      return { filePath: dest, mimeType, kind };
-    }
+    if (!cachedFileReady(dest)) continue;
+    if (dropMismatchedStickerCache(dest, mimeType)) continue;
+    return { filePath: dest, mimeType, kind };
   }
   return null;
 }
@@ -780,6 +808,8 @@ function fullMediaExt(kind, mimeType) {
       return 'webm';
     }
     if (mimeType === 'application/x-tgsticker') return 'tgs';
+    if (mimeType === 'image/jpeg') return 'jpg';
+    if (mimeType === 'image/png') return 'png';
     return 'webp';
   }
   return 'bin';
@@ -1634,6 +1664,7 @@ async function collectDialogs(creatorId, limit = 80) {
       unreadCount: Number(dialog.unreadCount) || 0,
       lastMessage: serializeMessage(dialog.lastMessage),
       user: kind === 'dm' ? serializeUserPreview(peer) : null,
+      ...dmCountryFields(peer, kind),
     });
   }
   await mapWithLimit(peers, FANOUT_CONCURRENCY, (peer) => upsertFanProfile(creatorId, peer));
@@ -1890,6 +1921,7 @@ async function listMessages(
       notes: profile?.notes || '',
       username: profile?.username || peer?.username || null,
       avatarUrl: profile?.avatarUrl || null,
+      ...dmCountryFields(peer, kind),
     },
     messages: withSenders,
     next,
@@ -2780,6 +2812,125 @@ async function resolveChatMessage(client, peerId, messageId) {
   }
 }
 
+function stickerThumbLocations(media) {
+  const out = [];
+  const seen = new Set();
+  const add = (item) => {
+    if (!item || seen.has(item)) return;
+    seen.add(item);
+    out.push(item);
+  };
+  if (media && typeof media.getThumbnail === 'function') {
+    for (const type of ['m', 'x', 'y', 'w', 's', 'j']) {
+      try {
+        add(media.getThumbnail(type));
+      } catch {
+        // Some sticker objects only implement a subset of thumbnail sizes.
+      }
+    }
+  }
+  if (Array.isArray(media?.thumbnails)) {
+    for (const thumb of media.thumbnails) add(thumb);
+  }
+  return out;
+}
+
+async function writeStickerJpegPreview(client, media, destPath) {
+  if (cachedJpegReady(destPath)) return true;
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  for (const location of stickerThumbLocations(media)) {
+    try {
+      if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+    } catch {
+      // ignore
+    }
+    const saved = await downloadLocationToFile(client, location, destPath);
+    if (saved && (await ensureJpegThumb(destPath))) return true;
+    try {
+      fs.unlinkSync(destPath);
+    } catch {
+      // ignore
+    }
+  }
+  const tmp = path.join(
+    os.tmpdir(),
+    `tg-sticker-preview-${Date.now()}-${Math.random().toString(16).slice(2)}`
+  );
+  const savedFull = await downloadLocationToFile(client, media, tmp);
+  if (!savedFull) return false;
+  try {
+    const sniff = sniffStickerFile(tmp);
+    if (sniff !== 'webp' && sniff !== 'jpeg' && sniff !== 'png') return false;
+    fs.copyFileSync(tmp, destPath);
+    if (sniff === 'jpeg' && fileLooksLikeJpeg(destPath)) return true;
+    const ok = await ensureJpegThumb(destPath);
+    if (!ok) {
+      try {
+        fs.unlinkSync(destPath);
+      } catch {
+        // ignore
+      }
+    }
+    return ok;
+  } finally {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function saveSniffedSticker(client, media, destForExt) {
+  const tmp = path.join(
+    os.tmpdir(),
+    `tg-sticker-full-${Date.now()}-${Math.random().toString(16).slice(2)}`
+  );
+  const saved = await downloadLocationToFile(client, media, tmp);
+  if (!saved) {
+    throw new TelegramWorkerError('Failed to download sticker', 502);
+  }
+  try {
+    const sniff = sniffStickerFile(tmp);
+    const mimeType = stickerMimeForSniff(sniff) || guessMediaMime('sticker', 'full', media);
+    const ext = fullMediaExt('sticker', mimeType);
+    const dest = destForExt(ext);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(tmp, dest);
+    if (!stickerCacheMatchesMime(dest, mimeType)) {
+      try {
+        fs.unlinkSync(dest);
+      } catch {
+        // ignore
+      }
+      throw new TelegramWorkerError('Failed to download sticker', 502);
+    }
+    return { filePath: dest, mimeType, kind: 'sticker' };
+  } finally {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function cacheChatSticker(client, creatorId, peerId, messageId, media, wantThumb) {
+  if (wantThumb) {
+    const dest = chatThumbAbs(creatorId, peerId, messageId);
+    const ok = await writeStickerJpegPreview(client, media, dest);
+    if (!ok) {
+      throw new TelegramWorkerError('Failed to download sticker', 502);
+    }
+    return { filePath: dest, mimeType: 'image/jpeg', kind: 'sticker' };
+  }
+  const cached = findCachedFullMedia(creatorId, peerId, messageId);
+  if (cached) return cached;
+  return saveSniffedSticker(client, media, (ext) =>
+    vaultCacheAbs(vaultCacheRel(creatorId, String(peerId), `${messageId}_full.${ext}`))
+  );
+}
+
 async function fetchAndCacheMessageMedia(creatorId, peerId, messageId, variant) {
   const client = await getClient(creatorId);
   const wantThumb = variant !== 'full';
@@ -2821,12 +2972,10 @@ async function fetchAndCacheMessageMedia(creatorId, peerId, messageId, variant) 
     });
     return downloaded.file;
   }
-  const kind =
-    (isChatGifMedia(media) ? 'gif' : null) ||
-    (isChatVideoMedia(media) ? 'video' : null) ||
-    mediaPlaceholder(media)?.kind ||
-    vaultKindFromMedia(media) ||
-    'media';
+  const kind = resolvedMediaKind(media) || 'media';
+  if (kind === 'sticker') {
+    return cacheChatSticker(client, creatorId, peerId, messageId, media, wantThumb);
+  }
   if (wantThumb && isPlayableAudioKind(kind)) {
     throw new TelegramWorkerError('No media on this message', 404);
   }
@@ -3009,12 +3158,20 @@ async function startChatVideoDownload(creatorId, peerId, messageId, cacheKey) {
     throw new TelegramWorkerError('Message not found', 404);
   }
   const media = msg.media;
-  const kind =
-    (isChatGifMedia(media) ? 'gif' : null) ||
-    (isChatVideoMedia(media) ? 'video' : null) ||
-    mediaPlaceholder(media)?.kind ||
-    vaultKindFromMedia(media) ||
-    'media';
+  const kind = resolvedMediaKind(media) || 'media';
+  if (kind === 'sticker') {
+    await acquireMediaDownloadSlot();
+    try {
+      const stickerReady = findCachedFullMedia(creatorId, peerId, messageId);
+      if (stickerReady) return { file: stickerReady };
+      const file = await saveSniffedSticker(client, media, (ext) =>
+        vaultCacheAbs(vaultCacheRel(creatorId, String(peerId), `${messageId}_full.${ext}`))
+      );
+      return { file };
+    } finally {
+      releaseMediaDownloadSlot();
+    }
+  }
   const mimeType = guessMediaMime(kind, 'full', media);
   const ready = findCachedFullMedia(creatorId, peerId, messageId);
   if (ready) return { file: ready };
@@ -3302,6 +3459,7 @@ async function resolveUsername(creatorId, username) {
       notes: profile?.notes || '',
       username: user.username || null,
       avatarUrl: profile?.avatarUrl || null,
+      ...dmCountryFields(user, 'dm'),
     },
   };
 }
@@ -3460,15 +3618,17 @@ function findCachedStickerFull(creatorId, uniqueId) {
   const exts = [
     { ext: 'webp', mimeType: 'image/webp' },
     { ext: 'webm', mimeType: 'video/webm' },
+    { ext: 'png', mimeType: 'image/png' },
+    { ext: 'jpg', mimeType: 'image/jpeg' },
     { ext: 'tgs', mimeType: 'application/x-tgsticker' },
   ];
   for (const { ext, mimeType } of exts) {
     const dest = vaultCacheAbs(
       vaultCacheRel(creatorId, 'stickers', `${uniqueId}_full.${ext}`)
     );
-    if (cachedFileReady(dest)) {
-      return { filePath: dest, mimeType, kind: 'sticker' };
-    }
+    if (!cachedFileReady(dest)) continue;
+    if (dropMismatchedStickerCache(dest, mimeType)) continue;
+    return { filePath: dest, mimeType, kind: 'sticker' };
   }
   return null;
 }
@@ -3507,29 +3667,15 @@ async function fetchAndCacheStickerMedia(creatorId, uniqueId, variant) {
   const wantThumb = variant !== 'full';
   if (wantThumb) {
     const dest = stickerThumbAbs(creatorId, safeId);
-    const location = pickMediaThumb(sticker);
-    if (location) {
-      const saved = await downloadLocationToFile(client, location, dest);
-      if (saved && (await ensureJpegThumb(dest))) {
-        return { filePath: dest, mimeType: 'image/jpeg', kind: 'sticker' };
-      }
+    const ok = await writeStickerJpegPreview(client, sticker, dest);
+    if (!ok) {
+      throw new TelegramWorkerError('Failed to download sticker', 502);
     }
-    const savedFull = await downloadLocationToFile(client, sticker, dest);
-    if (savedFull && (await ensureJpegThumb(dest))) {
-      return { filePath: dest, mimeType: 'image/jpeg', kind: 'sticker' };
-    }
-    throw new TelegramWorkerError('Failed to download sticker', 502);
+    return { filePath: dest, mimeType: 'image/jpeg', kind: 'sticker' };
   }
-  const mimeType = guessMediaMime('sticker', 'full', sticker);
-  const ext = fullMediaExt('sticker', mimeType);
-  const dest = vaultCacheAbs(
-    vaultCacheRel(creatorId, 'stickers', `${safeId}_full.${ext}`)
+  return saveSniffedSticker(client, sticker, (ext) =>
+    vaultCacheAbs(vaultCacheRel(creatorId, 'stickers', `${safeId}_full.${ext}`))
   );
-  const saved = await downloadLocationToFile(client, sticker, dest);
-  if (!saved) {
-    throw new TelegramWorkerError('Failed to download sticker', 502);
-  }
-  return { filePath: dest, mimeType, kind: 'sticker' };
 }
 
 async function getCachedStickerMedia(creatorId, uniqueId, variant) {

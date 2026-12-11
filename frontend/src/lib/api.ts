@@ -3999,6 +3999,8 @@ export interface TelegramFan {
   username?: string | null;
   hasUsername?: boolean;
   avatarUrl?: string | null;
+  countryCode?: string | null;
+  countryName?: string | null;
 }
 
 export interface TelegramGroupMember {
@@ -4042,6 +4044,7 @@ export interface TelegramMessage {
   duration?: number | null;
   fileName?: string | null;
   stickerSource?: 'static' | 'animated' | 'video' | null;
+  stickerEmoji?: string | null;
   senderId?: string | null;
   senderName?: string | null;
   senderUsername?: string | null;

@@ -48,6 +48,8 @@ import TelegramReactionPicker, {
 import TelegramSextingSessionModal from '@/components/telegram/TelegramSextingSessionModal';
 import TelegramGifPicker from '@/components/telegram/TelegramGifPicker';
 import TelegramStickerPicker from '@/components/telegram/TelegramStickerPicker';
+import { fanCountry } from '@/components/telegram/fanCountry';
+import { RetryingImage, RetryingVideo } from '@/components/telegram/RetryingMedia';
 import TelegramVaultModal from '@/components/telegram/TelegramVaultModal';
 import TelegramAudioPlayer, {
   TelegramVoiceTile,
@@ -126,6 +128,30 @@ function fanLabel(fan: TelegramFan | null | undefined, fallback = 'Fan'): string
   const nick = fan?.nickname?.trim();
   if (nick) return nick;
   return fan?.displayName?.trim() || fallback;
+}
+
+function FanHeaderSubtitle({
+  fan,
+  showUsername,
+}: {
+  fan: TelegramFan | null;
+  showUsername: boolean;
+}) {
+  const country = fanCountry(fan);
+  const username = showUsername && fan?.username ? `@${fan.username}` : '';
+  if (!country && !username) return null;
+  return (
+    <p className="text-xs text-gray-500 dark:text-zinc-500 truncate">
+      {country ? (
+        <span>
+          <span aria-hidden="true">{country.flag} </span>
+          {country.countryName}
+        </span>
+      ) : null}
+      {country && username ? ' · ' : null}
+      {username || null}
+    </p>
+  );
 }
 
 function canSeeFanUsername(role: string | undefined): boolean {
@@ -344,6 +370,20 @@ function TelegramQuotedReply({
   );
 }
 
+function StickerPreviewFallback({ emoji }: { emoji?: string | null }) {
+  if (emoji) {
+    return (
+      <span
+        className="flex h-28 w-28 items-center justify-center text-6xl leading-none"
+        aria-label="Sticker"
+      >
+        {emoji}
+      </span>
+    );
+  }
+  return <span className="text-xs opacity-80">Sticker</span>;
+}
+
 function TelegramStickerBubble({
   creatorId,
   peerId,
@@ -353,29 +393,36 @@ function TelegramStickerBubble({
   peerId: string;
   msg: TelegramMessage;
 }) {
-  const source = msg.stickerSource;
-  if (source === 'video') {
+  const fallback = <StickerPreviewFallback emoji={msg.stickerEmoji} />;
+  const thumb = telegramChatMediaUrl(creatorId, peerId, msg.id, 'thumb');
+  if (msg.stickerSource === 'video') {
     return (
-      <video
-        className="block max-w-[160px] max-h-[160px] rounded-lg bg-transparent"
+      <RetryingVideo
         src={telegramChatMediaUrl(creatorId, peerId, msg.id, 'full')}
-        muted
-        loop
-        autoPlay
-        playsInline
+        poster={thumb}
+        className="block max-w-[160px] max-h-[160px] rounded-lg bg-transparent"
+        fallback={
+          <RetryingImage
+            src={thumb}
+            className="block max-w-[160px] max-h-[160px] object-contain"
+            wrapperClassName="relative inline-block max-w-full min-h-[96px] min-w-[96px]"
+            fallback={fallback}
+          />
+        }
       />
     );
   }
   return (
-    <img
-      className="block max-w-[160px] max-h-[160px] object-contain"
+    <RetryingImage
       src={telegramChatMediaUrl(
         creatorId,
         peerId,
         msg.id,
-        source === 'static' ? 'full' : 'thumb'
+        msg.stickerSource === 'static' ? 'full' : 'thumb'
       )}
-      alt={msg.placeholder || 'Sticker'}
+      className="block max-w-[160px] max-h-[160px] object-contain"
+      wrapperClassName="relative inline-block max-w-full min-h-[96px] min-w-[96px]"
+      fallback={fallback}
     />
   );
 }
@@ -828,6 +875,7 @@ export function TelegramChatList({
           const isGroup = dialogKind === 'group';
           const isChannel = dialogKind === 'channel';
           const ago = formatRelativeAgo(dialog.lastMessage?.date);
+          const country = isGroup || isChannel ? null : fanCountry(dialog.fan);
           return (
             <button
               key={dialog.peerId}
@@ -850,8 +898,19 @@ export function TelegramChatList({
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium text-gray-900 dark:text-zinc-100 truncate">
-                      {fanLabel(dialog.fan, dialog.displayName)}
+                    <span className="min-w-0 flex-1 flex items-center gap-1.5">
+                      <span className="text-sm font-medium text-gray-900 dark:text-zinc-100 truncate">
+                        {fanLabel(dialog.fan, dialog.displayName)}
+                      </span>
+                      {country ? (
+                        <span
+                          className="shrink-0 inline-flex items-center gap-1 max-w-[9rem] truncate rounded-full bg-gray-100 dark:bg-white/5 px-1.5 py-0.5 text-[10px] font-medium text-gray-600 dark:text-zinc-300"
+                          title={country.countryName}
+                        >
+                          <span aria-hidden="true">{country.flag}</span>
+                          <span className="truncate">{country.countryName}</span>
+                        </span>
+                      ) : null}
                     </span>
                     <div className="flex items-center gap-1.5 shrink-0">
                       {ago ? (
@@ -1895,9 +1954,9 @@ export function TelegramChatThread({
               <p className="text-xs text-violet-600 truncate">Channel</p>
             ) : isGroup ? (
               <p className="text-xs text-sky-600 truncate">Group</p>
-            ) : showUsername && fan?.username ? (
-              <p className="text-xs text-gray-500 dark:text-zinc-500 truncate">@{fan.username}</p>
-            ) : null}
+            ) : (
+              <FanHeaderSubtitle fan={fan} showUsername={showUsername} />
+            )}
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">

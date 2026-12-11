@@ -27,6 +27,7 @@
     "https-proxy-agent": "^9.1.0",
     "image-size": "^2.0.2",
     "jsonwebtoken": "^9.0.2",
+    "libphonenumber-js": "^1.13.18",
     "multer": "^2.2.0",
     "openai": "^6.45.0",
     "pg": "^8.13.1",

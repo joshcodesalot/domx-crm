@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Sticker } from 'lucide-react';
+import { RetryingImage } from '@/components/telegram/RetryingMedia';
 import {
   listTelegramStickerSet,
   listTelegramStickerSets,
@@ -53,12 +54,15 @@ function TelegramStickerTile({
       title={sticker.emoji || 'Sticker'}
       className="relative aspect-square rounded-lg overflow-hidden hover:bg-gray-100 dark:hover:bg-zinc-800 transition-colors disabled:opacity-40"
     >
-      <img
+      <RetryingImage
         src={telegramStickerMediaUrl(creatorId, sticker.uniqueId, 'thumb')}
-        alt={sticker.emoji || 'Sticker'}
-        loading="lazy"
-        decoding="async"
         className="w-full h-full object-contain p-0.5"
+        wrapperClassName="relative block w-full h-full"
+        fallback={
+          <span className="flex h-full w-full items-center justify-center text-2xl">
+            {sticker.emoji || 'Sticker'}
+          </span>
+        }
       />
       {sending ? (
         <span className="absolute inset-0 flex items-center justify-center bg-black/25">
