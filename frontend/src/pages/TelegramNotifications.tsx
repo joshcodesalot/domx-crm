@@ -15,9 +15,13 @@ import { useStaffSync } from '@/context/StaffSyncContext';
 import { usePollEnabled } from '@/hooks/useDocumentVisible';
 import { formatRelativeTime } from '@/components/maloum/MaloumChatPanels';
 import {
+  assignableStaffLabel,
   claimThroneNotification,
+  getAssignableStaff,
   getThroneNotifications,
   markThroneNotificationsReadAll,
+  transferThroneNotification,
+  type AssignableStaff,
   type ThroneNotification,
 } from '@/lib/api';
 import telegramIcon from '@/assets/telegram_icon.svg';
@@ -66,6 +70,8 @@ export default function TelegramNotifications() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [claimingId, setClaimingId] = useState<string | null>(null);
+  const [transferringId, setTransferringId] = useState<string | null>(null);
+  const [assignees, setAssignees] = useState<AssignableStaff[]>([]);
   const [copied, setCopied] = useState(false);
 
   const loadNotifications = useCallback(
@@ -110,10 +116,24 @@ export default function TelegramNotifications() {
   }, [loadNotifications]);
 
   useEffect(() => {
+    let cancelled = false;
+    void getAssignableStaff()
+      .then((result) => {
+        if (!cancelled) setAssignees(result.staff);
+      })
+      .catch(() => {
+        if (!cancelled) setAssignees([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     return onSyncEvent((event) => {
       if (event.type !== 'telegram:throne') return;
       const incoming = event.notification as ThroneNotification | undefined;
-      if (event.event === 'claimed' && incoming?.id) {
+      if ((event.event === 'claimed' || event.event === 'transferred') && incoming?.id) {
         setNotifications((prev) =>
           prev.map((n) => (n.id === incoming.id ? { ...n, ...incoming } : n))
         );
@@ -131,6 +151,37 @@ export default function TelegramNotifications() {
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
       setError('Could not copy webhook URL');
+    }
+  }
+
+  function canTransferSale(n: ThroneNotification): boolean {
+    if (!n.claimedByUserId || !user) return false;
+    return (
+      n.claimedByUserId === user.id || user.role === 'owner' || user.role === 'manager'
+    );
+  }
+
+  async function handleTransfer(n: ThroneNotification, nextUserId: string) {
+    if (!nextUserId || nextUserId === n.claimedByUserId) return;
+    const assignee = assignees.find((member) => member.id === nextUserId);
+    const accepted = await confirm({
+      title: 'Transfer this sale?',
+      message: `Move it to ${assignee ? assignableStaffLabel(assignee) : 'another staff member'}?`,
+      confirmLabel: 'Transfer',
+    });
+    if (!accepted) return;
+    setTransferringId(n.id);
+    setError(null);
+    try {
+      const result = await transferThroneNotification(n.id, nextUserId);
+      setNotifications((prev) =>
+        prev.map((item) => (item.id === n.id ? result.notification : item))
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to transfer sale');
+      void loadNotifications();
+    } finally {
+      setTransferringId(null);
     }
   }
 
@@ -295,11 +346,33 @@ export default function TelegramNotifications() {
                     )}
                   </div>
                 </div>
-                <div className="shrink-0">
+                <div className="shrink-0 flex flex-col items-end gap-2">
                   {claimed ? (
-                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 px-2 py-1.5">
-                      Taken by {n.claimedByUserName || 'staff'}
-                    </span>
+                    <>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 px-2 py-1.5">
+                        Taken by {n.claimedByUserName || 'staff'}
+                      </span>
+                      {canTransferSale(n) ? (
+                        <select
+                          aria-label="Transfer sale"
+                          value=""
+                          disabled={transferringId === n.id}
+                          onChange={(event) => void handleTransfer(n, event.target.value)}
+                          className="max-w-[180px] rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-xs text-gray-900 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                        >
+                          <option value="">
+                            {transferringId === n.id ? 'Transferring...' : 'Transfer to…'}
+                          </option>
+                          {assignees
+                            .filter((member) => member.id !== n.claimedByUserId)
+                            .map((member) => (
+                              <option key={member.id} value={member.id}>
+                                {assignableStaffLabel(member)}
+                              </option>
+                            ))}
+                        </select>
+                      ) : null}
+                    </>
                   ) : (
                     <button
                       type="button"

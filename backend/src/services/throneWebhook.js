@@ -1,5 +1,5 @@
-const { createPublicKey, verify } = require('crypto');
-const { randomUUID } = require('crypto');
+const { createPublicKey, randomUUID, verify } = require('crypto');
+const { findAssignableUser } = require('./assignableStaff');
 const pool = require('../db/pool');
 const { emitToUsers } = require('./userEventBus');
 const {
@@ -526,6 +526,77 @@ async function claimNotification(id, user) {
   return { status: 200, body: { notification } };
 }
 
+async function transferNotification(id, user, targetUserId) {
+  await ensureThroneNotificationsTable();
+  if (!user?.id) {
+    return { status: 401, body: { error: 'Authentication required' } };
+  }
+  if (!isUuid(id)) {
+    return { status: 400, body: { error: 'Invalid notification id' } };
+  }
+  if (!isUuid(targetUserId)) {
+    return { status: 400, body: { error: 'Invalid assignee' } };
+  }
+
+  const target = await findAssignableUser(pool, targetUserId);
+  if (!target) {
+    return {
+      status: 400,
+      body: { error: 'Assignee must be a chatter, team leader, manager, or owner' },
+    };
+  }
+
+  const current = await pool.query(`SELECT * FROM throne_notifications WHERE id = $1`, [id]);
+  if (!current.rows[0]) {
+    return { status: 404, body: { error: 'Notification not found' } };
+  }
+
+  const existing = current.rows[0];
+  if (!existing.claimedByUserId) {
+    return { status: 409, body: { error: 'Take the sale before transferring it' } };
+  }
+
+  const isLead = user.role === 'owner' || user.role === 'manager';
+  if (!isLead && existing.claimedByUserId !== user.id) {
+    return { status: 403, body: { error: 'You can only transfer a sale you took' } };
+  }
+
+  if (existing.claimedByUserId === target.id) {
+    return { status: 200, body: { notification: toNotification(existing) } };
+  }
+
+  const updated = await pool.query(
+    `UPDATE throne_notifications
+     SET "claimedByUserId" = $2,
+         "claimedByUserName" = $3,
+         "claimedAt" = NOW()
+     WHERE id = $1
+       AND "claimedByUserId" IS NOT NULL
+       AND ($4::boolean OR "claimedByUserId" = $5)
+     RETURNING *`,
+    [id, target.id, target.name || 'Staff', isLead, user.id]
+  );
+
+  if (updated.rows.length === 0) {
+    return { status: 409, body: { error: 'Sale was updated by someone else' } };
+  }
+
+  const row = updated.rows[0];
+  await pool.query(
+    `UPDATE messaging_dashboard_entries
+     SET "chatterId" = $2,
+         "chatterName" = $3,
+         "chatterEmail" = $4,
+         "updatedAt" = NOW()
+     WHERE "maloumMessageId" = $1`,
+    [dashboardMessageId(row.eventId), target.id, target.name || 'Staff', target.email || null]
+  );
+
+  const notification = toNotification(row);
+  void emitThroneEvent('transferred', notification);
+  return { status: 200, body: { notification } };
+}
+
 module.exports = {
   getThroneWebhookUrl,
   verifyThroneWebhook,
@@ -534,4 +605,5 @@ module.exports = {
   unreadCount,
   markAllRead,
   claimNotification,
+  transferNotification,
 };

@@ -17,6 +17,7 @@ const {
 const { emitToUser } = require('../services/userEventBus');
 const { invalidateCreatorAccessCache } = require('../services/creatorAccess');
 const { generateTempPassword } = require('../services/passwordUtils');
+const { listAssignableStaff } = require('../services/assignableStaff');
 const {
   loadSchedulesByUserId,
   scheduleTimeZoneFor,
@@ -65,6 +66,16 @@ router.get('/', authenticate, requirePermission('staff.view'), async (_req, res)
     res.json({ staff });
   } catch (err) {
     console.error('List staff error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+router.get('/assignable', authenticate, requirePermission('creators.view'), async (_req, res) => {
+  try {
+    const staff = await listAssignableStaff();
+    res.json({ staff });
+  } catch (err) {
+    console.error('List assignable staff error:', err);
     res.status(500).json({ error: 'Internal server error' });
   }
 });

@@ -567,6 +567,22 @@ export async function getStaff(): Promise<StaffResponse> {
   return request<StaffResponse>('/api/staff');
 }
 
+export interface AssignableStaff {
+  id: string;
+  name: string;
+  role: string;
+}
+
+export function assignableStaffLabel(member: AssignableStaff): string {
+  if (member.role === 'owner') return `${member.name} (Owner)`;
+  if (member.role === 'manager') return `${member.name} (Manager)`;
+  return member.name;
+}
+
+export async function getAssignableStaff(): Promise<{ staff: AssignableStaff[] }> {
+  return request<{ staff: AssignableStaff[] }>('/api/staff/assignable');
+}
+
 export async function getAssignableRoles(): Promise<RolesResponse> {
   return request<RolesResponse>('/api/staff/roles');
 }
@@ -1620,6 +1636,16 @@ export async function approveAlternativePayment(
 ): Promise<{ payment: AlternativePayment }> {
   return request<{ payment: AlternativePayment }>(`/api/alternative-payments/${id}/approve`, {
     method: 'POST',
+  });
+}
+
+export async function transferAlternativePayment(
+  id: string,
+  userId: string
+): Promise<{ payment: AlternativePayment }> {
+  return request<{ payment: AlternativePayment }>(`/api/alternative-payments/${id}/transfer`, {
+    method: 'POST',
+    body: JSON.stringify({ userId }),
   });
 }
 
@@ -4841,6 +4867,16 @@ export async function claimThroneNotification(
 ): Promise<{ notification: ThroneNotification }> {
   return request(`/api/throne/notifications/${encodeURIComponent(id)}/claim`, {
     method: 'POST',
+  });
+}
+
+export async function transferThroneNotification(
+  id: string,
+  userId: string
+): Promise<{ notification: ThroneNotification }> {
+  return request(`/api/throne/notifications/${encodeURIComponent(id)}/transfer`, {
+    method: 'POST',
+    body: JSON.stringify({ userId }),
   });
 }
 

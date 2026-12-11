@@ -5,14 +5,18 @@ import CreatorAvatar from '@/components/CreatorAvatar';
 import { useConfirm } from '@/context/ConfirmDialogContext';
 import { useAuth } from '@/context/AuthContext';
 import {
+  assignableStaffLabel,
   createAlternativePayment,
   deleteAlternativePayment,
   getAlternativePayments,
+  getAssignableStaff,
   getCreators,
+  transferAlternativePayment,
   updateAlternativePayment,
   type AlternativePayment,
   type AlternativePaymentMethod,
   type AlternativePaymentStatus,
+  type AssignableStaff,
   type Creator,
   type CurrencyAmount,
 } from '@/lib/api';
@@ -117,6 +121,7 @@ export default function TelegramAlternativePayments() {
   const [limit, setLimit] = useState(20);
 
   const [payments, setPayments] = useState<AlternativePayment[]>([]);
+  const [assignees, setAssignees] = useState<AssignableStaff[]>([]);
   const [creators, setCreators] = useState<Creator[]>([]);
   const telegramCreators = useMemo(
     () => creators.filter((creator) => creator.platform === 'telegram'),
@@ -134,10 +139,15 @@ export default function TelegramAlternativePayments() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<PaymentForm>(() => emptyForm(today));
   const [saving, setSaving] = useState(false);
+  const [transferringId, setTransferringId] = useState<string | null>(null);
 
   const loadCreators = useCallback(async () => {
-    const creatorsResult = await getCreators();
+    const [creatorsResult, staffResult] = await Promise.all([
+      getCreators(),
+      getAssignableStaff().catch(() => ({ staff: [] as AssignableStaff[] })),
+    ]);
     setCreators(creatorsResult.creators);
+    setAssignees(staffResult.staff);
   }, []);
 
   const loadPayments = useCallback(
@@ -254,6 +264,28 @@ export default function TelegramAlternativePayments() {
       setError(err instanceof Error ? err.message : 'Failed to save payment');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function transferSale(payment: AlternativePayment, nextUserId: string) {
+    if (!nextUserId || nextUserId === payment.chatterId) return;
+    const assignee = assignees.find((member) => member.id === nextUserId);
+    const accepted = await confirm({
+      title: `Transfer ${payment.saleCode}?`,
+      message: `Move this sale to ${assignee ? assignableStaffLabel(assignee) : 'another staff member'}?`,
+      confirmLabel: 'Transfer',
+    });
+    if (!accepted) return;
+    setTransferringId(payment.id);
+    setError(null);
+    try {
+      await transferAlternativePayment(payment.id, nextUserId);
+      if (editingId === payment.id) closeForm();
+      await loadPayments({ silent: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to transfer payment');
+    } finally {
+      setTransferringId(null);
     }
   }
 
@@ -681,6 +713,24 @@ export default function TelegramAlternativePayments() {
                         </span>
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
+                        <select
+                          aria-label={`Transfer ${payment.saleCode}`}
+                          value=""
+                          disabled={transferringId === payment.id}
+                          onChange={(event) => void transferSale(payment, event.target.value)}
+                          className="mb-2 block min-w-[160px] rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-sm text-gray-900 disabled:opacity-50 dark:border-white/10 dark:bg-[#1a1a1a] dark:text-gray-100"
+                        >
+                          <option value="">
+                            {transferringId === payment.id ? 'Transferring...' : 'Transfer to…'}
+                          </option>
+                          {assignees
+                            .filter((member) => member.id !== payment.chatterId)
+                            .map((member) => (
+                              <option key={member.id} value={member.id}>
+                                {assignableStaffLabel(member)}
+                              </option>
+                            ))}
+                        </select>
                         {pending ? (
                           <>
                             <button
@@ -698,9 +748,7 @@ export default function TelegramAlternativePayments() {
                               Delete
                             </button>
                           </>
-                        ) : (
-                          '--'
-                        )}
+                        ) : null}
                       </td>
                     </tr>
                   );

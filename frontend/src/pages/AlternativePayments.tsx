@@ -7,16 +7,17 @@ import {
   approveAlternativePayment,
   createAlternativePayment,
   deleteAlternativePayment,
+  assignableStaffLabel,
   getAlternativePayments,
+  getAssignableStaff,
   getCreators,
-  getStaff,
   updateAlternativePayment,
   type AlternativePayment,
   type AlternativePaymentMethod,
   type AlternativePaymentStatus,
+  type AssignableStaff,
   type Creator,
   type CurrencyAmount,
-  type User,
 } from '@/lib/api';
 import { formatLocalDateInput, formatMoney } from '@/lib/messagingDashboardFormat';
 import { useStaffTimeZone } from '@/lib/berlinTime';
@@ -121,7 +122,7 @@ export default function AlternativePayments() {
   const [limit, setLimit] = useState(20);
 
   const [payments, setPayments] = useState<AlternativePayment[]>([]);
-  const [chatters, setChatters] = useState<User[]>([]);
+  const [chatters, setChatters] = useState<AssignableStaff[]>([]);
   const [creators, setCreators] = useState<Creator[]>([]);
   const telegramCreators = useMemo(
     () => creators.filter((creator) => creator.platform === 'telegram'),
@@ -143,12 +144,11 @@ export default function AlternativePayments() {
   const [approvingId, setApprovingId] = useState<string | null>(null);
 
   const loadFilterOptions = useCallback(async () => {
-    const [staffResult, creatorsResult] = await Promise.all([getStaff(), getCreators()]);
-    setChatters(
-      staffResult.staff.filter(
-        (member) => member.role === 'chatter' || member.role === 'team_leader'
-      )
-    );
+    const [staffResult, creatorsResult] = await Promise.all([
+      getAssignableStaff(),
+      getCreators(),
+    ]);
+    setChatters(staffResult.staff);
     setCreators(creatorsResult.creators);
   }, []);
 
@@ -395,7 +395,7 @@ export default function AlternativePayments() {
                   <option value="">Unassigned</option>
                   {chatters.map((chatter) => (
                     <option key={chatter.id} value={chatter.id}>
-                      {chatter.name}
+                      {assignableStaffLabel(chatter)}
                     </option>
                   ))}
                 </select>
@@ -581,7 +581,7 @@ export default function AlternativePayments() {
                 <option value="unassigned">Unassigned</option>
                 {chatters.map((chatter) => (
                   <option key={chatter.id} value={chatter.id}>
-                    {chatter.name}
+                    {assignableStaffLabel(chatter)}
                   </option>
                 ))}
               </select>
@@ -750,7 +750,7 @@ export default function AlternativePayments() {
                           ) : null}
                           {chatters.map((chatter) => (
                             <option key={chatter.id} value={chatter.id}>
-                              {chatter.name}
+                              {assignableStaffLabel(chatter)}
                             </option>
                           ))}
                         </select>

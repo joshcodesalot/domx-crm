@@ -6,6 +6,7 @@ const {
   unreadCount,
   markAllRead,
   claimNotification,
+  transferNotification,
 } = require('../services/throneWebhook');
 
 const router = express.Router();
@@ -66,6 +67,16 @@ router.post('/notifications/:id/claim', async (req, res) => {
   } catch (err) {
     console.error('[throne] Claim error:', err);
     return res.status(500).json({ error: 'Failed to take sale' });
+  }
+});
+
+router.post('/notifications/:id/transfer', async (req, res) => {
+  try {
+    const result = await transferNotification(req.params.id, req.user, req.body?.userId);
+    return res.status(result.status).json(result.body);
+  } catch (err) {
+    console.error('[throne] Transfer error:', err);
+    return res.status(500).json({ error: 'Failed to transfer sale' });
   }
 });
 

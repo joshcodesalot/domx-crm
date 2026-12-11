@@ -4,6 +4,10 @@ const pool = require('../db/pool');
 const { authenticate } = require('../middleware/auth');
 const { requireOwnerOrManager } = require('../middleware/authorize');
 const { userCanAccessCreator } = require('../services/creatorAccess');
+const {
+  ASSIGNABLE_SALE_ROLES,
+  findAssignableUser,
+} = require('../services/assignableStaff');
 
 const router = express.Router();
 
@@ -165,7 +169,7 @@ async function resolveChatter(client, chatterId) {
     `SELECT id, name, email, role
      FROM users
      WHERE id = $1 AND role = ANY($2::text[])`,
-    [chatterId, STAFF_ROLES]
+    [chatterId, ASSIGNABLE_SALE_ROLES]
   );
   return result.rows[0] || null;
 }
@@ -506,7 +510,7 @@ router.post('/', authenticate, requireFilerOrManager, async (req, res) => {
       if (filing) await assertFilingCreator(req.user, payload.creatorId);
       const chatter = await resolveChatter(client, payload.chatterId);
       if (payload.chatterId && !chatter) {
-        const error = new Error('Chatter must be a chatter or team leader');
+        const error = new Error('Assignee must be a chatter, team leader, manager, or owner');
         error.status = 400;
         throw error;
       }
@@ -620,7 +624,7 @@ router.patch('/:id', authenticate, requireFilerOrManager, async (req, res) => {
       if (filing) await assertFilingCreator(req.user, nextCreatorId);
       const chatter = await resolveChatter(client, nextChatterId);
       if (nextChatterId && !chatter) {
-        const error = new Error('Chatter must be a chatter or team leader');
+        const error = new Error('Assignee must be a chatter, team leader, manager, or owner');
         error.status = 400;
         throw error;
       }
@@ -667,6 +671,65 @@ router.patch('/:id', authenticate, requireFilerOrManager, async (req, res) => {
     res.json({ payment: serializePayment(updated) });
   } catch (err) {
     return sendRouteError(res, err, 'update alternative payment failed:');
+  }
+});
+
+router.post('/:id/transfer', authenticate, requireFilerOrManager, async (req, res) => {
+  if (!isValidUuid(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid payment id' });
+  }
+  const userId = req.body?.userId;
+  if (!isValidUuid(userId)) {
+    return res.status(400).json({ error: 'Invalid assignee' });
+  }
+
+  try {
+    const updated = await withTransaction(async (client) => {
+      const existing = await client.query(
+        `SELECT id, "chatterId"
+         FROM alternative_payments
+         WHERE id = $1
+         FOR UPDATE`,
+        [req.params.id]
+      );
+      if (!existing.rows[0]) {
+        const error = new Error('Payment not found');
+        error.status = 404;
+        throw error;
+      }
+
+      const isHolder = existing.rows[0].chatterId === req.user.id;
+      if (!isOwnerOrManager(req.user) && !isHolder) {
+        const error = new Error('You can only transfer a sale assigned to you');
+        error.status = 403;
+        throw error;
+      }
+
+      const assignee = await findAssignableUser(client, userId);
+      if (!assignee) {
+        const error = new Error('Assignee must be a chatter, team leader, manager, or owner');
+        error.status = 400;
+        throw error;
+      }
+
+      if (existing.rows[0].chatterId !== assignee.id) {
+        await client.query(
+          `UPDATE alternative_payments
+           SET "chatterId" = $2,
+               "chatterName" = $3,
+               "updatedBy" = $4,
+               "updatedAt" = NOW()
+           WHERE id = $1`,
+          [req.params.id, assignee.id, assignee.name || null, req.user.id]
+        );
+        await syncLedger(client, req.params.id);
+      }
+      return loadPayment(client, req.params.id);
+    });
+
+    res.json({ payment: serializePayment(updated) });
+  } catch (err) {
+    return sendRouteError(res, err, 'transfer alternative payment failed:');
   }
 });
 
