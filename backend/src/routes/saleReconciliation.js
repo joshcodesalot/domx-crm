@@ -7,6 +7,7 @@ const {
   startReconcileAll,
   getReconcileAllStatus,
 } = require('../services/salePayoutReconciler');
+const { scheduleSalesTelegramSync } = require('../services/salesTelegram');
 
 const router = express.Router();
 
@@ -306,6 +307,8 @@ router.post(
       );
 
       await client.query('COMMIT');
+
+      if (action === 'reassign') scheduleSalesTelegramSync(event.messagingEntryId);
 
       const creatorName = event.creatorId
         ? (

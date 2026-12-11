@@ -8,6 +8,7 @@ const {
   ASSIGNABLE_SALE_ROLES,
   findAssignableUser,
 } = require('../services/assignableStaff');
+const { scheduleSalesTelegramSync } = require('../services/salesTelegram');
 
 const router = express.Router();
 
@@ -562,11 +563,13 @@ router.post('/', authenticate, requireFilerOrManager, async (req, res) => {
           req.user.id,
         ]
       );
-      await syncLedger(client, id);
-      return loadPayment(client, id);
+      const entryId = await syncLedger(client, id);
+      const payment = await loadPayment(client, id);
+      return { payment, entryId };
     });
 
-    res.status(201).json({ payment: serializePayment(created) });
+    scheduleSalesTelegramSync(created.entryId);
+    res.status(201).json({ payment: serializePayment(created.payment) });
   } catch (err) {
     return sendRouteError(res, err, 'create alternative payment failed:');
   }
@@ -664,11 +667,13 @@ router.patch('/:id', authenticate, requireFilerOrManager, async (req, res) => {
          WHERE id = $${values.length}`,
         values
       );
-      await syncLedger(client, req.params.id);
-      return loadPayment(client, req.params.id);
+      const entryId = await syncLedger(client, req.params.id);
+      const payment = await loadPayment(client, req.params.id);
+      return { payment, entryId };
     });
 
-    res.json({ payment: serializePayment(updated) });
+    scheduleSalesTelegramSync(updated.entryId);
+    res.json({ payment: serializePayment(updated.payment) });
   } catch (err) {
     return sendRouteError(res, err, 'update alternative payment failed:');
   }
@@ -712,6 +717,7 @@ router.post('/:id/transfer', authenticate, requireFilerOrManager, async (req, re
         throw error;
       }
 
+      let entryId = null;
       if (existing.rows[0].chatterId !== assignee.id) {
         await client.query(
           `UPDATE alternative_payments
@@ -722,12 +728,14 @@ router.post('/:id/transfer', authenticate, requireFilerOrManager, async (req, re
            WHERE id = $1`,
           [req.params.id, assignee.id, assignee.name || null, req.user.id]
         );
-        await syncLedger(client, req.params.id);
+        entryId = await syncLedger(client, req.params.id);
       }
-      return loadPayment(client, req.params.id);
+      const payment = await loadPayment(client, req.params.id);
+      return { payment, entryId };
     });
 
-    res.json({ payment: serializePayment(updated) });
+    scheduleSalesTelegramSync(updated.entryId);
+    res.json({ payment: serializePayment(updated.payment) });
   } catch (err) {
     return sendRouteError(res, err, 'transfer alternative payment failed:');
   }
@@ -764,11 +772,13 @@ router.post('/:id/approve', authenticate, requireOwnerOrManager, async (req, res
           [req.params.id, req.user.id]
         );
       }
-      await syncLedger(client, req.params.id);
-      return loadPayment(client, req.params.id);
+      const entryId = await syncLedger(client, req.params.id);
+      const payment = await loadPayment(client, req.params.id);
+      return { payment, entryId };
     });
 
-    res.json({ payment: serializePayment(approved) });
+    scheduleSalesTelegramSync(approved.entryId);
+    res.json({ payment: serializePayment(approved.payment) });
   } catch (err) {
     return sendRouteError(res, err, 'approve alternative payment failed:');
   }

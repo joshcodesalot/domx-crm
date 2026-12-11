@@ -1,5 +1,6 @@
 const { createPublicKey, randomUUID, verify } = require('crypto');
 const { findAssignableUser } = require('./assignableStaff');
+const { scheduleSalesTelegramSync } = require('./salesTelegram');
 const pool = require('../db/pool');
 const { emitToUsers } = require('./userEventBus');
 const {
@@ -78,6 +79,20 @@ function asTrimmedString(value) {
 
 function dashboardMessageId(eventId) {
   return `throne:${eventId}`;
+}
+
+function queueSalesLogSync(eventId) {
+  pool
+    .query(
+      `SELECT id FROM messaging_dashboard_entries WHERE "maloumMessageId" = $1`,
+      [dashboardMessageId(eventId)]
+    )
+    .then((result) => {
+      scheduleSalesTelegramSync(result.rows[0]?.id);
+    })
+    .catch((err) => {
+      console.warn('[throne] sales log lookup failed', err.message || err);
+    });
 }
 
 function toIso(value) {
@@ -522,6 +537,7 @@ async function claimNotification(id, user) {
       user.email || null,
     ]
   );
+  queueSalesLogSync(existing.eventId);
   void emitThroneEvent('claimed', notification);
   return { status: 200, body: { notification } };
 }
@@ -592,6 +608,7 @@ async function transferNotification(id, user, targetUserId) {
     [dashboardMessageId(row.eventId), target.id, target.name || 'Staff', target.email || null]
   );
 
+  queueSalesLogSync(row.eventId);
   const notification = toNotification(row);
   void emitThroneEvent('transferred', notification);
   return { status: 200, body: { notification } };

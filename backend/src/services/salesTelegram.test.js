@@ -7,6 +7,7 @@ const {
   shouldAnnounceSale,
   readSalesTelegramConfig,
   flushSalesTelegram,
+  syncSalesTelegramEntry,
 } = require('./salesTelegram');
 
 const NOW = Date.parse('2026-12-04T00:00:00.000Z');
@@ -188,7 +189,9 @@ describe('sales telegram flush', () => {
       }),
       log: () => {},
     });
-    const release = calls.find((call) => call.sql.includes('SET "salesTelegramNotifiedAt" = NULL'));
+    const release = calls.find(
+      (call) => call.sql.includes('SET "salesTelegramNotifiedAt" = NULL') && call.params[0] === 'live-sale'
+    );
     assert.ok(release);
     assert.deepEqual(release.params, ['live-sale']);
   });
@@ -205,7 +208,7 @@ describe('sales telegram flush', () => {
       },
       fetchImpl: async (url, init) => {
         sent.push({ url, body: JSON.parse(init.body) });
-        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 55 } }) };
       },
     });
     assert.equal(result.sent, 1);
@@ -216,5 +219,175 @@ describe('sales telegram flush', () => {
       sent[0].body.text,
       'Fan Name: fan1\nAmount: $100.00\nPlatform: Fansly\nChatter: chatter1'
     );
+  });
+
+  it('stores the telegram message id after a successful send', async () => {
+    const calls = [];
+    await flushSalesTelegram({
+      env: CONFIGURED,
+      nowMs: NOW,
+      query: async (sql, params) => {
+        calls.push({ sql, params });
+        if (sql.includes('SELECT e.id')) return { rows: [sale({ id: 'live-sale' })] };
+        if (sql.includes('RETURNING id')) return { rows: [{ id: params[0] }] };
+        return { rows: [] };
+      },
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, result: { message_id: 55 } }),
+      }),
+    });
+    const save = calls.find((call) => call.sql.includes('"salesTelegramMessageId" = $2'));
+    assert.ok(save);
+    assert.deepEqual(save.params, ['live-sale', 55]);
+  });
+
+  it('inserts a missing throne gift and replays throne rows with no message id', async () => {
+    const calls = [];
+    await flushSalesTelegram({
+      env: CONFIGURED,
+      nowMs: NOW,
+      query: async (sql, params) => {
+        calls.push({ sql, params });
+        return { rows: [] };
+      },
+      fetchImpl: async () => ({
+        ok: true,
+        json: async () => ({ ok: true, result: { message_id: 1 } }),
+      }),
+    });
+    const backfill = calls.find((call) => call.sql.includes('FROM throne_notifications'));
+    assert.ok(backfill);
+    assert.equal(backfill.params[0], SALES_TELEGRAM_MAX_AGE_MS);
+    assert.equal(backfill.sql.includes('"salesTelegramNotifiedAt"'), false);
+    assert.match(backfill.sql, /COALESCE\(NULLIF\(BTRIM\(n\."claimedByUserName"\), ''\), 'Throne'\)/);
+    const replay = calls.find(
+      (call) => call.sql.includes("LIKE 'throne:%'") && call.sql.includes('"salesTelegramMessageId" IS NULL')
+    );
+    assert.ok(replay);
+    assert.equal(replay.params[0], SALES_TELEGRAM_MAX_AGE_MS);
+  });
+});
+
+describe('sales telegram edits', () => {
+  function postedSale(overrides = {}) {
+    return sale({
+      purchased: true,
+      salesTelegramNotifiedAt: '2026-12-03T00:00:00.000Z',
+      salesTelegramMessageId: 77,
+      ...overrides,
+    });
+  }
+
+  it('edits the stored message when the chatter and platform change', async () => {
+    const sent = [];
+    const result = await syncSalesTelegramEntry('sale-1', {
+      env: CONFIGURED,
+      query: async (sql) => {
+        if (sql.includes('WHERE e.id')) {
+          return {
+            rows: [
+              postedSale({
+                chatterName: 'Brandon',
+                contentType: 'alternative_payment',
+                paymentMethod: 'paypal',
+                currency: 'EUR',
+                priceNet: 25,
+              }),
+            ],
+          };
+        }
+        return { rows: [] };
+      },
+      fetchImpl: async (url, init) => {
+        sent.push({ url, body: JSON.parse(init.body) });
+        return { ok: true, json: async () => ({ ok: true, result: { message_id: 77 } }) };
+      },
+    });
+    assert.equal(result.edited, true);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].url, 'https://api.telegram.org/bot123:test-token/editMessageText');
+    assert.equal(sent[0].body.message_id, 77);
+    assert.equal(sent[0].body.chat_id, '-100123');
+    assert.equal(
+      sent[0].body.text,
+      'Fan Name: fan1\nAmount: €25.00\nPlatform: PayPal\nChatter: Brandon'
+    );
+  });
+
+  it('sends a new message when a posted sale has no message id', async () => {
+    const calls = [];
+    const sent = [];
+    const result = await syncSalesTelegramEntry('sale-1', {
+      env: CONFIGURED,
+      query: async (sql, params) => {
+        calls.push({ sql, params });
+        if (sql.includes('WHERE e.id')) {
+          return {
+            rows: [postedSale({ salesTelegramMessageId: null, chatterName: 'Dom' })],
+          };
+        }
+        return { rows: [] };
+      },
+      fetchImpl: async (url, init) => {
+        sent.push({ url, body: JSON.parse(init.body) });
+        return { ok: true, json: async () => ({ ok: true, result: { message_id: 88 } }) };
+      },
+    });
+    assert.equal(result.sent, true);
+    assert.equal(result.messageId, 88);
+    assert.equal(sent[0].url, 'https://api.telegram.org/bot123:test-token/sendMessage');
+    assert.match(sent[0].body.text, /Chatter: Dom/);
+    const save = calls.find((call) => call.sql.includes('"salesTelegramMessageId" = $2'));
+    assert.deepEqual(save.params, ['sale-1', 88]);
+  });
+
+  it('leaves an unposted sale for the poller', async () => {
+    let fetched = false;
+    const result = await syncSalesTelegramEntry('sale-1', {
+      env: CONFIGURED,
+      query: async () => ({
+        rows: [
+          sale({
+            purchased: true,
+            salesTelegramNotifiedAt: null,
+            salesTelegramMessageId: null,
+          }),
+        ],
+      }),
+      fetchImpl: async () => {
+        fetched = true;
+        return { ok: true, json: async () => ({ ok: true, result: { message_id: 1 } }) };
+      },
+    });
+    assert.equal(result.skipped, 'pending');
+    assert.equal(fetched, false);
+  });
+
+  it('sends a replacement when the stored message is gone', async () => {
+    const calls = [];
+    const result = await syncSalesTelegramEntry('sale-1', {
+      env: CONFIGURED,
+      query: async (sql, params) => {
+        calls.push({ sql, params });
+        if (sql.includes('WHERE e.id')) return { rows: [postedSale()] };
+        return { rows: [] };
+      },
+      fetchImpl: async (url) => {
+        if (url.endsWith('/editMessageText')) {
+          return {
+            ok: false,
+            status: 400,
+            json: async () => ({ ok: false, description: 'Bad Request: message to edit not found' }),
+          };
+        }
+        return { ok: true, json: async () => ({ ok: true, result: { message_id: 99 } }) };
+      },
+    });
+    assert.equal(result.sent, true);
+    assert.equal(result.messageId, 99);
+    const save = calls.find((call) => call.sql.includes('"salesTelegramMessageId" = $2'));
+    assert.deepEqual(save.params, ['sale-1', 99]);
   });
 });
