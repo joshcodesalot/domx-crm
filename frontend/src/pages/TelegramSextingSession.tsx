@@ -1,9 +1,11 @@
 import { WorkspaceDrawer, WorkspaceDrawerButton } from '@/components/WorkspaceDrawer';
 import AppShell from '@/components/AppShell';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Image as ImageIcon, Loader2, Plus, Send, Trash2, X } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import CreatorAvatar from '@/components/CreatorAvatar';
+import TranslationModeSelects from '@/components/TranslationModeSelects';
+import TranslationReviewStrip from '@/components/TranslationReviewStrip';
 import TelegramVaultModal from '@/components/telegram/TelegramVaultModal';
 import { TelegramVoiceTile } from '@/components/telegram/TelegramAudioPlayer';
 import {
@@ -20,12 +22,18 @@ import {
   listTelegramSextingSessions,
   sendTelegramSextingSessionBlock,
   telegramVaultMediaUrl,
-  translateToGerman,
+  submitTranslationFeedback,
+  translateProposedMessage,
   updateTelegramSextingSessionBlock,
   type TelegramSextingSession,
   type TelegramSextingSessionBlock,
   type TelegramVaultItem,
 } from '@/lib/api';
+import {
+  readStoredTranslationChoice,
+  resolveOutgoingTranslation,
+  type TranslationReviewState,
+} from '@/lib/translationReview';
 import telegramIcon from '@/assets/telegram_icon.svg';
 
 const NEW_SESSION_ID = 'new';
@@ -67,6 +75,10 @@ export default function TelegramSextingSession() {
   );
   const [vaultBlockId, setVaultBlockId] = useState<string | null>(null);
   const [sendingBlockId, setSendingBlockId] = useState<string | null>(null);
+  const [translationReview, setTranslationReview] = useState<TranslationReviewState | null>(null);
+  const [reviewBlockId, setReviewBlockId] = useState<string | null>(null);
+  const approvedGermanRef = useRef<{ blockId: string; german: string } | null>(null);
+  const reviewLockRef = useRef(false);
   const [savingBlockId, setSavingBlockId] = useState<string | null>(null);
   const [deletingSession, setDeletingSession] = useState(false);
 
@@ -180,6 +192,7 @@ export default function TelegramSextingSession() {
 
   async function handleSend(block: TelegramSextingSessionBlock) {
     if (sendingBlockId || block.status === 'sent') return;
+    if (reviewLockRef.current && approvedGermanRef.current?.blockId !== block.id) return;
     const english = (drafts[block.id] ?? block.englishText).trim();
     const vaultItems = vaultByBlock[block.id] || [];
     if (!english && vaultItems.length === 0) {
@@ -190,8 +203,28 @@ export default function TelegramSextingSession() {
     setSendingBlockId(block.id);
     try {
       let textToSend = english;
-      if (english && readAutoTranslateOutgoing()) {
-        textToSend = await translateToGerman(english, [], 'telegram');
+      if (approvedGermanRef.current?.blockId === block.id) {
+        textToSend = approvedGermanRef.current.german;
+        approvedGermanRef.current = null;
+        reviewLockRef.current = false;
+      } else if (english && readAutoTranslateOutgoing()) {
+        const resolved = await resolveOutgoingTranslation(
+          {
+            text: english,
+            history: [],
+            platform: 'telegram',
+            creatorId: block.creatorId,
+            ...readStoredTranslationChoice(),
+          },
+          translateProposedMessage
+        );
+        if (resolved.action === 'review') {
+          reviewLockRef.current = true;
+          setReviewBlockId(block.id);
+          setTranslationReview(resolved.review);
+          return;
+        }
+        textToSend = resolved.text;
       }
       const result = await sendTelegramSextingSessionBlock(block.sessionId, block.id, {
         text: textToSend,
@@ -288,6 +321,9 @@ export default function TelegramSextingSession() {
               <Plus className="w-3.5 h-3.5" />
               New
             </button>
+          </div>
+          <div className="px-4 py-3 border-b border-gray-200 dark:border-zinc-800/60">
+            <TranslationModeSelects />
           </div>
           <div data-drawer-list className="flex-1 overflow-y-auto p-3 space-y-1.5">
             {sessionsLoading && (
@@ -470,6 +506,42 @@ export default function TelegramSextingSession() {
                         </div>
                       )}
 
+                      {translationReview && reviewBlockId === block.id && (
+                        <TranslationReviewStrip
+                          original={translationReview.original}
+                          german={translationReview.german}
+                          meta={translationReview.meta}
+                          busy={sendingBlockId === block.id}
+                          onAccept={(german, edited) => {
+                            if (translationReview.eventId) {
+                              void submitTranslationFeedback(translationReview.eventId, {
+                                decision: edited ? 'edited' : 'accepted',
+                                editedText: edited ? german : undefined,
+                              });
+                            }
+                            approvedGermanRef.current = { blockId: block.id, german };
+                            setTranslationReview(null);
+                            setReviewBlockId(null);
+                            void handleSend(block);
+                          }}
+                          onReject={() => {
+                            reviewLockRef.current = false;
+                            if (translationReview.eventId) {
+                              void submitTranslationFeedback(translationReview.eventId, {
+                                decision: 'rejected',
+                              });
+                            }
+                            setTranslationReview(null);
+                            setReviewBlockId(null);
+                          }}
+                          onRegenerate={() => {
+                            reviewLockRef.current = false;
+                            setTranslationReview(null);
+                            setReviewBlockId(null);
+                            void handleSend(block);
+                          }}
+                        />
+                      )}
                       <div className="flex items-center justify-between gap-2">
                         <button
                           type="button"

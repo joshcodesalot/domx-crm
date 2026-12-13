@@ -6571,27 +6571,291 @@ export interface TranslateHistoryItem {
   content: string;
 }
 
+export interface TranslationConfidence {
+  context: number | null;
+  translation: number | null;
+  intentPreservation: number | null;
+  pronouns: number | null;
+  naturalness: number | null;
+  commercialAccuracy: number | null;
+}
+
+export interface TranslationMeta {
+  translation?: string;
+  mode: string;
+  classification: string;
+  intentChanged: boolean;
+  correctionSeverity: string;
+  correctionReason: string | null;
+  confidence: Partial<TranslationConfidence>;
+  validation: Record<string, string>;
+  riskLevel: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' | string;
+  requiresReview: boolean;
+  flags: string[];
+  validationPassed?: boolean;
+  skipped?: boolean;
+  processingMs?: number;
+  promptVersion?: string;
+  significant?: boolean;
+}
+
+export interface TranslationResult {
+  translatedText: string;
+  eventId: string | null;
+  meta: TranslationMeta;
+}
+
+export interface TranslateProposedInput {
+  text: string;
+  history?: TranslateHistoryItem[];
+  platform?: string;
+  mode?: string;
+  contextWindow?: number;
+  creatorId?: string;
+  fanId?: string;
+  fanContext?: Record<string, string>;
+}
+
+export async function translateProposedMessage(
+  input: TranslateProposedInput
+): Promise<TranslationResult> {
+  const original = input.text.trim();
+  if (String(input.platform || '').trim().toLowerCase() === 'fansly') {
+    if (!original) throw new Error('Translation returned empty text');
+    return {
+      translatedText: original,
+      eventId: null,
+      meta: {
+        mode: 'strict',
+        classification: 'CORRECT',
+        intentChanged: false,
+        correctionSeverity: 'NONE',
+        correctionReason: null,
+        confidence: {},
+        validation: {},
+        riskLevel: 'LOW',
+        requiresReview: false,
+        flags: [],
+        skipped: true,
+        validationPassed: true,
+      },
+    };
+  }
+  const result = await request<TranslationResult>('/api/translate-to-german', {
+    method: 'POST',
+    body: JSON.stringify({
+      text: input.text,
+      history: input.history || [],
+      ...(input.platform ? { platform: input.platform } : {}),
+      ...(input.mode ? { mode: input.mode } : {}),
+      ...(input.contextWindow ? { contextWindow: input.contextWindow } : {}),
+      ...(input.creatorId ? { creatorId: input.creatorId } : {}),
+      ...(input.fanId ? { fanId: input.fanId } : {}),
+      ...(input.fanContext ? { fanContext: input.fanContext } : {}),
+    }),
+  });
+  const translated = result.translatedText?.trim();
+  if (!translated) throw new Error('Translation returned empty text');
+  return { ...result, translatedText: translated };
+}
+
 export async function translateToGerman(
   text: string,
   history: TranslateHistoryItem[] = [],
   platform?: string
 ): Promise<string> {
-  const original = text.trim();
-  if (String(platform || '').trim().toLowerCase() === 'fansly') {
-    if (!original) {
-      throw new Error('Translation returned empty text');
-    }
-    return original;
+  const result = await translateProposedMessage({ text, history, platform });
+  if (result.meta?.requiresReview || result.meta?.validationPassed === false) {
+    throw new Error('Translation requires review');
   }
-  const result = await request<{ translatedText: string }>('/api/translate-to-german', {
-    method: 'POST',
-    body: JSON.stringify({ text, history, ...(platform ? { platform } : {}) }),
+  return result.translatedText;
+}
+
+export interface TranslatorSettings {
+  defaultMode: 'strict' | 'contextual' | 'protected';
+  defaultContextWindow: number;
+  temperature: number;
+  model: string;
+  retentionDays: number;
+  promptUsdPerMillion: number;
+  completionUsdPerMillion: number;
+  requestTimeoutMs: number;
+}
+
+export interface TranslationTerm {
+  id: string;
+  scope: 'global' | 'platform' | 'creator';
+  platform: string | null;
+  creatorId: string | null;
+  sourceTerm: string;
+  preferredGerman: string;
+  alternatives: string[];
+  prohibitedTranslations: string[];
+  usageContext: string;
+  inflectionNotes: string;
+  priority: number;
+  enabled: boolean;
+}
+
+export interface CreatorTranslationProfile {
+  creatorId: string;
+  languageStyle: string;
+  messageLength: 'short' | 'medium' | 'long';
+  formality: number;
+  casualness: number;
+  playfulness: number;
+  dominance: number;
+  emojiPreference: number;
+  preferredExpressions: string[];
+  prohibitedExpressions: string[];
+  preferredVocabulary: string[];
+  customTerminology: string;
+  capitalization: 'normal' | 'lowercase' | 'sentence';
+  punctuation: 'light' | 'standard' | 'expressive';
+  regionalPreference: 'standard' | 'northern' | 'southern' | 'austrian' | 'swiss';
+  additionalInstructions: string;
+  modeOverride: 'strict' | 'contextual' | 'protected' | null;
+  contextWindowOverride: number | null;
+}
+
+export interface TranslationEventRecord {
+  id: string;
+  chatterId: string | null;
+  chatterName: string | null;
+  creatorId: string | null;
+  creatorName: string | null;
+  platform: string | null;
+  mode: string;
+  proposedText: string;
+  translatedText: string;
+  classification: string;
+  correctionSeverity: string;
+  riskLevel: string;
+  intentChanged: boolean;
+  correctionReason: string | null;
+  chatterDecision: 'accepted' | 'rejected' | 'edited' | null;
+  manuallyEdited: boolean;
+  editedText: string | null;
+  requiresReview: boolean;
+  processingMs: number | null;
+  model: string | null;
+  estimatedCostUsd: number | null;
+  createdAt: string;
+}
+
+export interface TranslatorAnalytics {
+  total: number;
+  contextualCorrectionRate: number;
+  majorMisunderstandingRate: number;
+  minorMisunderstandingRate: number;
+  repeatedQuestionRate: number;
+  formalPronounRate: number;
+  commercialValidationFailures: number;
+  commercialValidationFailureRate: number;
+  unsupportedPromiseDetections: number;
+  unsupportedPromiseRate: number;
+  acceptanceRate: number;
+  manualEditingRate: number;
+  averageProcessingMs: number | null;
+  averageCostUsd: number | null;
+  counts: Record<string, number>;
+  series: Array<{ bucket: string; total: number }>;
+  disclaimer: string;
+}
+
+export async function getTranslatorSettings(): Promise<TranslatorSettings> {
+  const result = await request<{ settings: TranslatorSettings }>('/api/translator/settings');
+  return result.settings;
+}
+
+export async function updateTranslatorSettings(
+  patch: Partial<TranslatorSettings>
+): Promise<TranslatorSettings> {
+  const result = await request<{ settings: TranslatorSettings }>('/api/translator/settings', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
   });
-  const translated = result.translatedText?.trim();
-  if (!translated) {
-    throw new Error('Translation returned empty text');
-  }
-  return translated;
+  return result.settings;
+}
+
+export async function getTranslationTerms(): Promise<TranslationTerm[]> {
+  const result = await request<{ terms: TranslationTerm[] }>('/api/translator/terms');
+  return result.terms;
+}
+
+export async function createTranslationTerm(
+  term: Partial<TranslationTerm>
+): Promise<TranslationTerm> {
+  const result = await request<{ term: TranslationTerm }>('/api/translator/terms', {
+    method: 'POST',
+    body: JSON.stringify(term),
+  });
+  return result.term;
+}
+
+export async function updateTranslationTerm(
+  id: string,
+  term: Partial<TranslationTerm>
+): Promise<TranslationTerm> {
+  const result = await request<{ term: TranslationTerm }>(`/api/translator/terms/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(term),
+  });
+  return result.term;
+}
+
+export async function deleteTranslationTerm(id: string): Promise<void> {
+  await request(`/api/translator/terms/${id}`, { method: 'DELETE' });
+}
+
+export async function getCreatorTranslationProfile(
+  creatorId: string
+): Promise<CreatorTranslationProfile> {
+  const result = await request<{ profile: CreatorTranslationProfile }>(
+    `/api/translator/profiles/${creatorId}`
+  );
+  return result.profile;
+}
+
+export async function saveCreatorTranslationProfile(
+  creatorId: string,
+  profile: Partial<CreatorTranslationProfile>
+): Promise<CreatorTranslationProfile> {
+  const result = await request<{ profile: CreatorTranslationProfile }>(
+    `/api/translator/profiles/${creatorId}`,
+    { method: 'PUT', body: JSON.stringify(profile) }
+  );
+  return result.profile;
+}
+
+export async function getTranslatorAnalytics(
+  params: Record<string, string>
+): Promise<TranslatorAnalytics> {
+  const query = new URLSearchParams(params);
+  const result = await request<{ analytics: TranslatorAnalytics }>(
+    `/api/translator/analytics?${query.toString()}`
+  );
+  return result.analytics;
+}
+
+export async function getTranslationEvents(
+  params: Record<string, string>
+): Promise<TranslationEventRecord[]> {
+  const query = new URLSearchParams(params);
+  const result = await request<{ events: TranslationEventRecord[] }>(
+    `/api/translator/events?${query.toString()}`
+  );
+  return result.events;
+}
+
+export async function submitTranslationFeedback(
+  eventId: string,
+  body: { decision: 'accepted' | 'rejected' | 'edited'; editedText?: string }
+): Promise<void> {
+  await request(`/api/translator/events/${eventId}/feedback`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
 }
 
 export async function translateToEnglish(text: string, platform?: string): Promise<string> {

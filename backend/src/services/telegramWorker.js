@@ -18,6 +18,7 @@ const {
   pipeProgressiveMedia,
 } = require('./telegramProgressiveMedia');
 const { describeSelfDestruct } = require('./telegramSelfDestruct');
+const { prepareTelegramVideo, TelegramVideoError } = require('./telegramVideo');
 const { countryFromPhone } = require('./telegramPhoneCountry');
 const {
   isStickerMedia,
@@ -2174,6 +2175,80 @@ function guessUploadAudioMime(mime, fileName) {
   return 'audio/ogg';
 }
 
+async function prepareOutboundVideo(item, dir) {
+  try {
+    return await prepareTelegramVideo(item.filePath, dir, { fileName: item.fileName });
+  } catch (err) {
+    if (err instanceof TelegramWorkerError) throw err;
+    if (err instanceof TelegramVideoError) {
+      throw new TelegramWorkerError(err.message, err.status || 400);
+    }
+    throw new TelegramWorkerError(err.message || 'Video could not be prepared', 400);
+  }
+}
+
+async function buildUploadedVideoMedia(client, prepared) {
+  const uploaded = await client.uploadFile({
+    file: prepared.filePath,
+    fileName: prepared.fileName,
+    fileMime: 'video/mp4',
+  });
+  const thumb = await client.uploadFile({
+    file: prepared.thumbPath,
+    fileName: 'thumb.jpg',
+    fileMime: 'image/jpeg',
+  });
+  return {
+    _: 'inputMediaUploadedDocument',
+    nosoundVideo: !prepared.hasAudio,
+    file: uploaded.inputFile,
+    thumb: thumb.inputFile,
+    mimeType: 'video/mp4',
+    attributes: [
+      { _: 'documentAttributeFilename', fileName: prepared.fileName },
+      {
+        _: 'documentAttributeVideo',
+        duration: prepared.duration,
+        w: prepared.width,
+        h: prepared.height,
+        supportsStreaming: true,
+      },
+    ],
+  };
+}
+
+async function sendPreparedTelegramVideo(client, peerId, prepared, { caption, replyParams } = {}) {
+  const media = await buildUploadedVideoMedia(client, prepared);
+  return client.sendMedia(peerId, media, {
+    ...(caption ? { caption } : {}),
+    ...(replyParams || {}),
+  });
+}
+
+async function uploadVideoForAlbum(client, peerId, prepared, caption) {
+  const media = await buildUploadedVideoMedia(client, prepared);
+  const peer = await client.resolvePeer(peerId);
+  const res = await client.call({
+    _: 'messages.uploadMedia',
+    peer,
+    media,
+  });
+  const doc = res?.document;
+  if (!doc || doc._ !== 'document') {
+    throw new TelegramWorkerError('Telegram did not accept the video', 502);
+  }
+  return {
+    _: 'inputMediaDocument',
+    id: {
+      _: 'inputDocument',
+      id: doc.id,
+      accessHash: doc.accessHash,
+      fileReference: doc.fileReference,
+    },
+    ...(caption ? { caption } : {}),
+  };
+}
+
 async function uploadVaultMedia(creatorId, { filePath, mimeType, fileName, thumbPath }) {
   const client = await getClient(creatorId);
   const abs = path.resolve(String(filePath || ''));
@@ -2191,27 +2266,39 @@ async function uploadVaultMedia(creatorId, { filePath, mimeType, fileName, thumb
     throw new TelegramWorkerError('Only photos, videos, and audio can be added to the vault');
   }
   const thumbAbs = thumbPath ? path.resolve(String(thumbPath)) : '';
+  let localThumb = thumbAbs;
   let photoDir = '';
   try {
     let sendPath = abs;
     let sendName = fileName || path.basename(abs);
     let sendMime = isAudio ? guessUploadAudioMime(mime, name) : mime || undefined;
-    if (isPhoto) {
-      photoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'domx-vault-photo-'));
-      const prepared = await prepareTelegramPhoto(abs, photoDir);
-      sendPath = prepared.filePath;
-      if (prepared.rewritten) {
-        sendName = telegramJpegName(sendName);
-        sendMime = 'image/jpeg';
+    let sent;
+    if (isVideo) {
+      photoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'domx-vault-video-'));
+      const prepared = await prepareOutboundVideo(
+        { filePath: abs, fileName: sendName },
+        photoDir
+      );
+      if (!localThumb) localThumb = prepared.thumbPath;
+      sent = await sendPreparedTelegramVideo(client, 'me', prepared, {});
+    } else {
+      if (isPhoto) {
+        photoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'domx-vault-photo-'));
+        const prepared = await prepareTelegramPhoto(abs, photoDir);
+        sendPath = prepared.filePath;
+        if (prepared.rewritten) {
+          sendName = telegramJpegName(sendName);
+          sendMime = 'image/jpeg';
+        }
       }
+      sent = await client.sendMedia('me', {
+        type: isAudio ? 'voice' : 'photo',
+        // mtcute treats a bare string as a File ID; local paths need the file: prefix.
+        file: `file:${sendPath}`,
+        fileName: sendName,
+        fileMime: sendMime,
+      });
     }
-    const sent = await client.sendMedia('me', {
-      type: isAudio ? 'voice' : isVideo ? 'video' : 'photo',
-      // mtcute treats a bare string as a File ID; local paths need the file: prefix.
-      file: `file:${sendPath}`,
-      fileName: sendName,
-      fileMime: sendMime,
-    });
     const fields = extractVaultFields(sent);
     if (!fields) {
       throw new TelegramWorkerError('Telegram did not return vault media', 502);
@@ -2221,11 +2308,11 @@ async function uploadVaultMedia(creatorId, { filePath, mimeType, fileName, thumb
     }
     let wroteThumb = false;
     try {
-      if (thumbAbs && fs.existsSync(thumbAbs)) {
+      if (localThumb && fs.existsSync(localThumb)) {
         wroteThumb = await writePhotoThumbFromFile(
           creatorId,
           fields.savedMessageId,
-          thumbAbs
+          localThumb
         );
       }
       if (!wroteThumb && isPhoto) {
@@ -2340,6 +2427,15 @@ async function sendVaultToPeer(creatorId, peerId, { items, caption, replyToMessa
   const sendOne = async (item) => {
     const nextCaption = takeCaption();
     const replyParams = takeReplyParams();
+    if (item.kind === 'video') {
+      const prepared = await prepareOutboundVideo(item, dir);
+      const sent = await sendPreparedTelegramVideo(client, numericPeer, prepared, {
+        caption: nextCaption,
+        replyParams,
+      });
+      pushSent(sent, prepared.thumbPath);
+      return;
+    }
     const file = await telegramOutboundFile(item, dir);
     const sent = await client.sendMedia(numericPeer, {
       type: vaultSendType(item),
@@ -2358,20 +2454,22 @@ async function sendVaultToPeer(creatorId, peerId, { items, caption, replyToMessa
       return;
     }
     const medias = [];
+    const thumbs = [];
     for (let i = 0; i < chunk.length; i += 1) {
       const item = chunk[i];
       if (item.kind !== 'photo' && item.kind !== 'video') {
         throw new TelegramWorkerError('Vault item is not a photo or video', 400);
       }
       const useCaption = i === 0 ? takeCaption() : '';
-      const file =
-        item.kind === 'photo'
-          ? await telegramOutboundFile(item, dir)
-          : {
-              filePath: item.filePath,
-              fileName: item.fileName || path.basename(item.filePath),
-              fileMime: item.mimeType || undefined,
-            };
+      if (item.kind === 'video') {
+        const prepared = await prepareOutboundVideo(item, dir);
+        medias.push(
+          await uploadVideoForAlbum(client, numericPeer, prepared, useCaption)
+        );
+        thumbs.push(prepared.thumbPath);
+        continue;
+      }
+      const file = await telegramOutboundFile(item, dir);
       medias.push({
         type: item.kind,
         file: `file:${file.filePath}`,
@@ -2379,11 +2477,12 @@ async function sendVaultToPeer(creatorId, peerId, { items, caption, replyToMessa
         fileMime: file.fileMime,
         ...(useCaption ? { caption: useCaption } : {}),
       });
+      thumbs.push(item.thumbPath);
     }
     const sent = await client.sendMediaGroup(numericPeer, medias, takeReplyParams());
     const sentList = asMessageList(sent);
     for (let i = 0; i < sentList.length; i += 1) {
-      pushSent(sentList[i], chunk[i]?.thumbPath);
+      pushSent(sentList[i], thumbs[i]);
     }
   };
 
@@ -2427,7 +2526,7 @@ async function sendVaultToPeer(creatorId, peerId, { items, caption, replyToMessa
     return sentMessages;
   } catch (err) {
     if (err instanceof TelegramWorkerError) throw err;
-    if (err?.name === 'B2StorageError') throw err;
+    if (err?.name === 'B2StorageError' || err?.name === 'TelegramVideoError') throw err;
     throw new TelegramWorkerError(describeError(err), 400);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

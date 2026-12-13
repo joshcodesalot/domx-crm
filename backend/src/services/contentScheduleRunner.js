@@ -93,13 +93,16 @@ function reattachHashtags(translated, tags) {
   return `${String(translated || '').trim()} ${missing.map((tag) => `#${tag}`).join(' ')}`.trim();
 }
 
-async function translateCaption(english) {
+async function translateCaption(english, job) {
   const original = String(english || '').trim();
   if (!original) return '';
   const tags = parseHashtags(original);
   const body = stripHashtags(original);
   if (!body) return tags.map((tag) => `#${tag}`).join(' ');
-  const translated = await translateToGermanFemdom(body, []);
+  const translated = await translateToGermanFemdom(body, [], {
+    platform: job?.platform,
+    creatorId: job?.creatorId,
+  });
   if (!translated) {
     throw new Error('Translation returned empty text');
   }
@@ -541,7 +544,7 @@ async function executeJob(job) {
     !skipsGermanTranslation(job.platform) &&
     job.translateBody !== false &&
     Boolean(english);
-  const text = shouldTranslate ? await translateCaption(english) : english;
+  const text = shouldTranslate ? await translateCaption(english, job) : english;
 
   if (job.kind === 'mass_message') {
     await unsendBeforeScheduledMass(job);

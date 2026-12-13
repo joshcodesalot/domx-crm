@@ -58,6 +58,8 @@ const AnalyticsCharts = lazy(() => import('@/pages/AnalyticsCharts'));
 const CreatorAnalytics = lazy(() => import('@/pages/CreatorAnalytics'));
 const AccountSettings = lazy(() => import('@/pages/AccountSettings'));
 const KeywordModeration = lazy(() => import('@/pages/KeywordModeration'));
+const TranslatorSettings = lazy(() => import('@/pages/TranslatorSettings'));
+const TranslatorAnalytics = lazy(() => import('@/pages/TranslatorAnalytics'));
 const Marketing = lazy(() => import('@/pages/Marketing'));
 
 function PageFallback() {
@@ -331,6 +333,8 @@ function AppRoutes() {
                     />
                     <Route path="/dashboard/false-sales" element={<FalseSalesReview />} />
                     <Route path="/dashboard/messaging" element={<MessagingDashboard />} />
+                    <Route path="/dashboard/translator" element={<TranslatorAnalytics />} />
+                    <Route path="/staff/translator" element={<TranslatorSettings />} />
                     <Route path="/dashboard/sales-logs" element={<SalesLogs />} />
                     <Route
                       path="/dashboard/alternative-payments"

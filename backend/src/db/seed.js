@@ -31,6 +31,8 @@ const PERMISSIONS = [
   { slug: 'moderation.manage', name: 'Manage Keyword Rules', category: 'App', description: 'Create, edit, and remove keyword moderation rules (Managers and above)' },
   { slug: 'moderation.review', name: 'Review Moderation Events', category: 'App', description: 'View and resolve keyword moderation review queue (Managers and above)' },
   { slug: 'marketing.view', name: 'View Marketing', category: 'App', description: 'Open creator browsers from the Marketing page' },
+  { slug: 'translator.manage', name: 'Manage Translator', category: 'App', description: 'Edit translator settings, terminology, and creator translation profiles' },
+  { slug: 'translator.review', name: 'Review Translator', category: 'App', description: 'View translator analytics and flagged corrections' },
 ];
 
 const DEFAULT_MATRIX = {
@@ -46,6 +48,8 @@ const DEFAULT_MATRIX = {
     'moderation.manage',
     'moderation.review',
     'marketing.view',
+    'translator.manage',
+    'translator.review',
   ],
   manager: [
     'dashboard.view', 'analytics.view', 'analytics.self', 'creators.view', 'creators.manage',
@@ -59,6 +63,8 @@ const DEFAULT_MATRIX = {
     'moderation.manage',
     'moderation.review',
     'marketing.view',
+    'translator.manage',
+    'translator.review',
   ],
   backend: [
     'dashboard.view', 'analytics.self', 'creators.view',

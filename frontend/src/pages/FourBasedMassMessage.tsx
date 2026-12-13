@@ -1,5 +1,7 @@
 import { WorkspaceDrawer, WorkspaceDrawerButton } from '@/components/WorkspaceDrawer';
 import AppShell from '@/components/AppShell';
+import TranslationModeSelects from '@/components/TranslationModeSelects';
+import TranslationReviewStrip from '@/components/TranslationReviewStrip';
 import {
   useCallback,
   useEffect,
@@ -64,7 +66,8 @@ import {
   startMassUnsendAllPlatform,
   stopMassUnsendAll,
   stopMassUnsendAllPlatform,
-  translateToGerman,
+  submitTranslationFeedback,
+  translateProposedMessage,
   unlockMassMessage,
   type Creator,
   type FourBasedMassMessage,
@@ -74,6 +77,11 @@ import {
   type FourBasedVaultItem,
   type MassUnsendAllProgress,
 } from '@/lib/api';
+import {
+  readStoredTranslationChoice,
+  resolveOutgoingTranslation,
+  type TranslationReviewState,
+} from '@/lib/translationReview';
 import { berlinNowParts, berlinWallToIso, useStaffTimeZone } from '@/lib/berlinTime';
 
 const AUTO_TRANSLATE_OUTGOING_KEY = 'domx_auto_translate_outgoing';
@@ -271,6 +279,9 @@ export default function FourBasedMassMessage() {
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [translatingOutgoing, setTranslatingOutgoing] = useState(false);
+  const [translationReview, setTranslationReview] = useState<TranslationReviewState | null>(null);
+  const approvedGermanRef = useRef<string | null>(null);
+  const reviewLockRef = useRef(false);
   const [autoTranslateOutgoing, setAutoTranslateOutgoing] = useState(() =>
     readStoredBoolean(AUTO_TRANSLATE_OUTGOING_KEY, true)
   );
@@ -1017,6 +1028,7 @@ export default function FourBasedMassMessage() {
 
   const handleSend = useCallback(async () => {
     if (!selectedCreatorId || sending || translatingOutgoing) return;
+    if (reviewLockRef.current && !approvedGermanRef.current) return;
     const englishDraft = draft.trim();
     if (!englishDraft && selectedVaultItems.length === 0) {
       setSendError('Add text or media');
@@ -1072,10 +1084,28 @@ export default function FourBasedMassMessage() {
       }
 
       let textToSend = englishDraft;
-      if (autoTranslateOutgoing && englishDraft) {
+      if (approvedGermanRef.current) {
+        textToSend = approvedGermanRef.current;
+        approvedGermanRef.current = null;
+      } else if (autoTranslateOutgoing && englishDraft) {
         setTranslatingOutgoing(true);
         try {
-          textToSend = await translateToGerman(englishDraft, [], '4based');
+          const resolved = await resolveOutgoingTranslation(
+            {
+              text: englishDraft,
+              history: [],
+              platform: '4based',
+              creatorId: selectedCreatorId,
+              ...readStoredTranslationChoice(),
+            },
+            translateProposedMessage
+          );
+          if (resolved.action === 'review') {
+            reviewLockRef.current = true;
+            setTranslationReview(resolved.review);
+            return;
+          }
+          textToSend = resolved.text;
         } catch (err) {
           setSendError(
             err instanceof Error
@@ -1225,6 +1255,9 @@ export default function FourBasedMassMessage() {
               aria-label="Auto-translate outgoing messages"
             />
           </label>
+          <div className="mt-3">
+            <TranslationModeSelects />
+          </div>
         </div>
       </WorkspaceDrawer>
 
@@ -1765,6 +1798,38 @@ export default function FourBasedMassMessage() {
 
               <div className="shrink-0 px-4 pb-4 pt-2 space-y-2 border-t border-gray-100 dark:border-zinc-800/80">
               {sendError && <p className="text-xs text-red-400">{sendError}</p>}
+              {translationReview && (
+                <TranslationReviewStrip
+                  original={translationReview.original}
+                  german={translationReview.german}
+                  meta={translationReview.meta}
+                  busy={translatingOutgoing || sending}
+                  onAccept={(german, edited) => {
+                    reviewLockRef.current = false;
+                    if (translationReview.eventId) {
+                      void submitTranslationFeedback(translationReview.eventId, {
+                        decision: edited ? 'edited' : 'accepted',
+                        editedText: edited ? german : undefined,
+                      });
+                    }
+                    approvedGermanRef.current = german;
+                    setTranslationReview(null);
+                    void handleSend();
+                  }}
+                  onReject={() => {
+                    reviewLockRef.current = false;
+                    if (translationReview.eventId) {
+                      void submitTranslationFeedback(translationReview.eventId, { decision: 'rejected' });
+                    }
+                    setTranslationReview(null);
+                  }}
+                  onRegenerate={() => {
+                    reviewLockRef.current = false;
+                    setTranslationReview(null);
+                    void handleSend();
+                  }}
+                />
+              )}
               {translatingOutgoing && (
                 <p className="text-xs text-gray-500">Translating to German…</p>
               )}

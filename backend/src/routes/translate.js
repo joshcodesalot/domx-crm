@@ -1,15 +1,17 @@
 const express = require('express');
 const { authenticate } = require('../middleware/auth');
-const { translateToGermanFemdom } = require('../services/germanTranslator');
+const { translateProposedMessage } = require('../services/germanTranslator');
 const { skipsGermanTranslation } = require('../services/germanTranslationPolicy');
+const { userCanAccessCreator } = require('../services/creatorAccess');
+const { isUuid } = require('../services/translation/store');
 
 const router = express.Router();
 
 router.post('/', authenticate, async (req, res) => {
   try {
-    const { text, history } = req.body;
+    const { text, history } = req.body || {};
 
-    if (!text || !text.trim()) {
+    if (!text || !String(text).trim()) {
       return res.status(400).json({
         error: 'Missing text',
       });
@@ -18,23 +20,47 @@ router.post('/', authenticate, async (req, res) => {
     if (skipsGermanTranslation(req.body.platform)) {
       return res.json({
         translatedText: String(text).trim(),
+        eventId: null,
+        meta: { skipped: true, requiresReview: false, riskLevel: 'LOW' },
       });
     }
 
-    const translatedText = await translateToGermanFemdom(text, history);
+    const creatorId = req.body.creatorId;
+    if (creatorId) {
+      if (!isUuid(creatorId)) {
+        return res.status(400).json({ error: 'Invalid creator' });
+      }
+      const allowed = await userCanAccessCreator(req.user, creatorId);
+      if (!allowed) {
+        return res.status(403).json({ error: 'Insufficient permissions' });
+      }
+    }
 
-    if (!translatedText) {
+    const result = await translateProposedMessage({
+      text,
+      history,
+      platform: req.body.platform,
+      mode: req.body.mode,
+      contextWindow: req.body.contextWindow,
+      creatorId,
+      fanId: req.body.fanId,
+      fanContext: req.body.fanContext,
+      userId: req.user.id,
+    });
+
+    if (!result.translatedText) {
       return res.status(500).json({
         error: 'Translation returned empty text',
       });
     }
 
     return res.json({
-      translatedText,
+      translatedText: result.translatedText,
+      eventId: result.eventId,
+      meta: result.meta,
     });
   } catch (error) {
-    console.error('OpenRouter German femdom translation failed:', error);
-
+    console.error('OpenRouter German translation failed:', error);
     return res.status(500).json({
       error: 'Translation failed',
     });

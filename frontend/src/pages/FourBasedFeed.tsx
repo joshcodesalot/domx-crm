@@ -1,5 +1,7 @@
 import { WorkspaceDrawer, WorkspaceDrawerButton } from '@/components/WorkspaceDrawer';
 import AppShell from '@/components/AppShell';
+import TranslationModeSelects from '@/components/TranslationModeSelects';
+import TranslationReviewStrip from '@/components/TranslationReviewStrip';
 import {
   useCallback,
   useEffect,
@@ -45,13 +47,19 @@ import {
   listFourBasedVault,
   pickFourBasedPreviewUrl,
   resolveFourBasedMediaSrc,
-  translateToGerman,
+  submitTranslationFeedback,
+  translateProposedMessage,
   uploadFourBasedFeedPhoto,
   createScheduledContent,
   type Creator,
   type FourBasedFeedPost,
   type FourBasedVaultItem,
 } from '@/lib/api';
+import {
+  readStoredTranslationChoice,
+  resolveOutgoingTranslation,
+  type TranslationReviewState,
+} from '@/lib/translationReview';
 import { berlinNowParts, berlinWallToIso, useStaffTimeZone } from '@/lib/berlinTime';
 
 const AUTO_TRANSLATE_OUTGOING_KEY = 'domx_auto_translate_outgoing';
@@ -187,6 +195,9 @@ export default function FourBasedFeed() {
   );
   const [postError, setPostError] = useState<string | null>(null);
   const [translatingOutgoing, setTranslatingOutgoing] = useState(false);
+  const [translationReview, setTranslationReview] = useState<TranslationReviewState | null>(null);
+  const approvedGermanRef = useRef<string | null>(null);
+  const reviewLockRef = useRef(false);
   const [autoTranslateOutgoing, setAutoTranslateOutgoing] = useState(() =>
     readStoredBoolean(AUTO_TRANSLATE_OUTGOING_KEY, true)
   );
@@ -409,6 +420,7 @@ export default function FourBasedFeed() {
 
   const handlePost = useCallback(async () => {
     if (!selectedCreatorId || posting || translatingOutgoing) return;
+    if (reviewLockRef.current && !approvedGermanRef.current) return;
     if (mediaSource === 'upload' && !uploadFile) {
       setPostError('Choose a photo to upload');
       return;
@@ -462,13 +474,35 @@ export default function FourBasedFeed() {
       }
 
       let caption = draft.trim();
-      if (caption && autoTranslateOutgoing) {
+      if (approvedGermanRef.current) {
+        caption = approvedGermanRef.current;
+        approvedGermanRef.current = null;
+      } else if (caption && autoTranslateOutgoing) {
         setTranslatingOutgoing(true);
         try {
           const tags = parseHashtags(caption);
           const body = stripHashtags(caption);
           if (body) {
-            caption = reattachHashtags(await translateToGerman(body, [], '4based'), tags);
+            const resolved = await resolveOutgoingTranslation(
+              {
+                text: body,
+                history: [],
+                platform: '4based',
+                creatorId: selectedCreatorId,
+                ...readStoredTranslationChoice(),
+              },
+              translateProposedMessage
+            );
+            if (resolved.action === 'review') {
+              reviewLockRef.current = true;
+              setTranslationReview({
+                ...resolved.review,
+                original: caption,
+                german: reattachHashtags(resolved.review.german, tags),
+              });
+              return;
+            }
+            caption = reattachHashtags(resolved.text, tags);
           } else {
             caption = tags.map((tag) => `#${tag}`).join(' ');
           }
@@ -630,6 +664,9 @@ export default function FourBasedFeed() {
               aria-label="Auto-translate outgoing captions"
             />
           </label>
+          <div className="mt-3">
+            <TranslationModeSelects />
+          </div>
         </div>
       </WorkspaceDrawer>
 
@@ -809,6 +846,38 @@ export default function FourBasedFeed() {
                 )}
               </div>
 
+              {translationReview && (
+                <TranslationReviewStrip
+                  original={translationReview.original}
+                  german={translationReview.german}
+                  meta={translationReview.meta}
+                  busy={translatingOutgoing || posting}
+                  onAccept={(german, edited) => {
+                    reviewLockRef.current = false;
+                    if (translationReview.eventId) {
+                      void submitTranslationFeedback(translationReview.eventId, {
+                        decision: edited ? 'edited' : 'accepted',
+                        editedText: edited ? german : undefined,
+                      });
+                    }
+                    approvedGermanRef.current = german;
+                    setTranslationReview(null);
+                    void handlePost();
+                  }}
+                  onReject={() => {
+                    reviewLockRef.current = false;
+                    if (translationReview.eventId) {
+                      void submitTranslationFeedback(translationReview.eventId, { decision: 'rejected' });
+                    }
+                    setTranslationReview(null);
+                  }}
+                  onRegenerate={() => {
+                    reviewLockRef.current = false;
+                    setTranslationReview(null);
+                    void handlePost();
+                  }}
+                />
+              )}
               {postError && <p className="text-xs text-red-400">{postError}</p>}
               {(translatingOutgoing || postPhase !== 'idle') && (
                 <p className="text-xs text-gray-500">

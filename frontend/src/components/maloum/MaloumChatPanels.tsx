@@ -34,6 +34,8 @@ import {
 } from 'lucide-react';
 import CreatorAvatar from '@/components/CreatorAvatar';
 import GermanTimeClock from '@/components/GermanTimeClock';
+import TranslationModeSelects from '@/components/TranslationModeSelects';
+import TranslationReviewStrip from '@/components/TranslationReviewStrip';
 import QuickEmojiBar from '@/components/QuickEmojiBar';
 import ToggleSwitch from '@/components/ToggleSwitch';
 import VaultMediaLightbox from '@/components/VaultMediaLightbox';
@@ -64,7 +66,8 @@ import {
   recordMaloumVaultSent,
   isContentBlockedError,
   sendMaloumMessage,
-  translateToGerman,
+  submitTranslationFeedback,
+  translateProposedMessage,
   type Creator,
   type CreatorScript,
   type CreatorScriptMediaItem,
@@ -85,6 +88,12 @@ import {
   type HistoryTranslateQueue,
 } from '@/lib/historyTranslateQueue';
 import { stripModelTokens } from '@/lib/stripModelTokens';
+import {
+  fanContextFrom,
+  readStoredTranslationChoice,
+  resolveOutgoingTranslation,
+  type TranslationReviewState,
+} from '@/lib/translationReview';
 import {
   addVaultSentIds,
   getVaultListingCache,
@@ -192,7 +201,6 @@ function appendMaloumChats(
 }
 const AUTO_TRANSLATE_OUTGOING_KEY = 'domx_auto_translate_outgoing';
 const AUTO_TRANSLATE_HISTORY_KEY = 'domx_auto_translate_history';
-const MAX_TRANSLATION_HISTORY = 8;
 const TRANSLATION_SETTINGS_EVENT = 'domx-translation-settings';
 const FAN_PANEL_OPEN_KEY = 'domx-maloum-fan-panel';
 
@@ -276,6 +284,7 @@ function TranslationToggles({
           aria-label="Auto-translate chat history"
         />
       </label>
+      <TranslationModeSelects />
     </div>
   );
 }
@@ -1178,6 +1187,9 @@ export function MaloumChatThread({
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [translatingOutgoing, setTranslatingOutgoing] = useState(false);
+  const [translationReview, setTranslationReview] = useState<TranslationReviewState | null>(null);
+  const approvedGermanRef = useRef<string | null>(null);
+  const reviewLockRef = useRef(false);
   const [autoTranslateOutgoing, setAutoTranslateOutgoing] = useState(() =>
     readStoredBoolean(AUTO_TRANSLATE_OUTGOING_KEY, true)
   );
@@ -1978,6 +1990,7 @@ export function MaloumChatThread({
     const vaultItemsSelected = selectedVaultItems;
     if (!englishDraft && vaultItemsSelected.length === 0) return;
     if (sending || translatingOutgoing) return;
+    if (reviewLockRef.current && !approvedGermanRef.current) return;
 
     const reusedCaption = reusedCaptionRef.current;
     const sendCaptionAsIs = reusedCaption != null && englishDraft === reusedCaption;
@@ -2010,12 +2023,15 @@ export function MaloumChatThread({
 
     try {
       let textToSend = englishDraft;
-      if (autoTranslateOutgoing && englishDraft && !sendCaptionAsIs) {
+      if (approvedGermanRef.current) {
+        textToSend = approvedGermanRef.current;
+        approvedGermanRef.current = null;
+      } else if (autoTranslateOutgoing && englishDraft && !sendCaptionAsIs) {
         setTranslatingOutgoing(true);
         try {
           const history: TranslateHistoryItem[] = messages
             .filter((m) => messageText(m).trim())
-            .slice(-MAX_TRANSLATION_HISTORY)
+            .slice(-(readStoredTranslationChoice().contextWindow || 20))
             .map((m) => ({
               role:
                 providerUserId && m.senderId === providerUserId
@@ -2023,7 +2039,31 @@ export function MaloumChatThread({
                   : 'user',
               content: messageText(m).trim(),
             }));
-          textToSend = await translateToGerman(englishDraft, history, 'maloum');
+          const choice = readStoredTranslationChoice();
+          const resolved = await resolveOutgoingTranslation(
+            {
+              text: englishDraft,
+              history,
+              platform: 'maloum',
+              creatorId,
+              fanId: partnerId(chat) || undefined,
+              fanContext: chat?.chatPartner
+                ? fanContextFrom({
+                    nickname: chat.chatPartner.nickname,
+                    preferredName: chat.chatPartner.username || chat.chatPartner.nickname,
+                  })
+                : undefined,
+              ...choice,
+            },
+            translateProposedMessage
+          );
+          if (resolved.action === 'review') {
+            reviewLockRef.current = true;
+            setTranslationReview(resolved.review);
+            restoreComposer();
+            return;
+          }
+          textToSend = resolved.text;
         } catch (err) {
           setSendError(
             err instanceof Error
@@ -2217,6 +2257,54 @@ export function MaloumChatThread({
     scrollToBottom,
     appliedScriptId,
   ]);
+
+  function rejectTranslationReview() {
+    const pending = translationReview;
+    reviewLockRef.current = false;
+    setTranslationReview(null);
+    if (pending?.eventId) {
+      void submitTranslationFeedback(pending.eventId, { decision: 'rejected' });
+    }
+  }
+
+  function acceptTranslationReview(german: string, edited: boolean) {
+    const pending = translationReview;
+    reviewLockRef.current = false;
+    setTranslationReview(null);
+    approvedGermanRef.current = german;
+    if (pending?.eventId) {
+      void submitTranslationFeedback(pending.eventId, {
+        decision: edited ? 'edited' : 'accepted',
+        editedText: edited ? german : undefined,
+      });
+    }
+    void handleSend();
+  }
+
+  async function regenerateTranslation() {
+    if (!translationReview) return;
+    setTranslatingOutgoing(true);
+    setSendError(null);
+    try {
+      const resolved = await resolveOutgoingTranslation(
+        translationReview.request,
+        translateProposedMessage
+      );
+      if (resolved.action === 'review') {
+        reviewLockRef.current = true;
+        setTranslationReview(resolved.review);
+        return;
+      }
+      reviewLockRef.current = false;
+      approvedGermanRef.current = resolved.text;
+      setTranslationReview(null);
+      void handleSend();
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : 'Translation failed. Message was not sent.');
+    } finally {
+      setTranslatingOutgoing(false);
+    }
+  }
 
   const handleDeleteMessage = useCallback(
     async (messageId: string) => {
@@ -2855,6 +2943,17 @@ export function MaloumChatThread({
 
         {sendError && (
           <p className="text-xs text-red-400 mb-2">{sendError}</p>
+        )}
+        {translationReview && (
+          <TranslationReviewStrip
+            original={translationReview.original}
+            german={translationReview.german}
+            meta={translationReview.meta}
+            busy={translatingOutgoing || sending}
+            onAccept={acceptTranslationReview}
+            onReject={rejectTranslationReview}
+            onRegenerate={() => void regenerateTranslation()}
+          />
         )}
         {translatingOutgoing && (
           <p className="text-xs text-gray-500 dark:text-zinc-500 mb-2">Translating to German…</p>

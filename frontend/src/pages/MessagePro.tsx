@@ -6,6 +6,7 @@ import CreatorAvatar from '@/components/CreatorAvatar';
 import GermanTimeClock from '@/components/GermanTimeClock';
 import ThemeToggle from '@/components/ThemeToggle';
 import ToggleSwitch from '@/components/ToggleSwitch';
+import TranslationModeSelects from '@/components/TranslationModeSelects';
 import {
   MaloumChatList,
   MaloumChatThread,
@@ -270,6 +271,7 @@ export default function MessagePro() {
               aria-label="Translate chat history"
             />
           </label>
+          <TranslationModeSelects compact />
           <GermanTimeClock />
           <ThemeToggle />
         </div>

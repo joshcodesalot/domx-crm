@@ -32,6 +32,8 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import GermanTimeClock from '@/components/GermanTimeClock';
+import TranslationModeSelects from '@/components/TranslationModeSelects';
+import TranslationReviewStrip from '@/components/TranslationReviewStrip';
 import QuickEmojiBar from '@/components/QuickEmojiBar';
 import ToggleSwitch from '@/components/ToggleSwitch';
 import VaultMediaLightbox from '@/components/VaultMediaLightbox';
@@ -70,7 +72,8 @@ import {
   isContentBlockedError,
   sendFourBasedMessage,
   sendFourBasedPpv,
-  translateToGerman,
+  submitTranslationFeedback,
+  translateProposedMessage,
   type Creator,
   type CreatorScript,
   type CreatorScriptMediaItem,
@@ -96,6 +99,12 @@ import {
 } from '@/lib/historyTranslateQueue';
 import { stripModelTokens } from '@/lib/stripModelTokens';
 import {
+  fanContextFrom,
+  readStoredTranslationChoice,
+  resolveOutgoingTranslation,
+  type TranslationReviewState,
+} from '@/lib/translationReview';
+import {
   getVaultListingCache,
   loadVaultListingCache,
   setVaultListingCache,
@@ -106,7 +115,6 @@ import { VirtualizedRows } from '@/components/VirtualizedRows';
 const AUTO_TRANSLATE_OUTGOING_KEY = 'domx_auto_translate_outgoing';
 const AUTO_TRANSLATE_HISTORY_KEY = 'domx_auto_translate_history';
 const FAN_PANEL_OPEN_KEY = 'domx-4based-fan-panel';
-const MAX_TRANSLATION_HISTORY = 8;
 const CHAT_LIST_POLL_MS = 30_000;
 const MESSAGE_POLL_MS = 30_000;
 const INBOX_SEARCH_MIN_CHARS = 3;
@@ -296,6 +304,7 @@ export function FourBasedTranslationToggles({
             aria-label="Translate chat history"
           />
         </label>
+        <TranslationModeSelects compact />
       </div>
     );
   }
@@ -325,6 +334,7 @@ export function FourBasedTranslationToggles({
           aria-label="Auto-translate chat history"
         />
       </label>
+      <TranslationModeSelects />
     </div>
   );
 }
@@ -1459,6 +1469,9 @@ export function FourBasedChatThread({
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [translatingOutgoing, setTranslatingOutgoing] = useState(false);
+  const [translationReview, setTranslationReview] = useState<TranslationReviewState | null>(null);
+  const approvedGermanRef = useRef<string | null>(null);
+  const reviewLockRef = useRef(false);
 
   const [autoTranslateOutgoing, setAutoTranslateOutgoing] = useState(() =>
     readStoredBoolean(AUTO_TRANSLATE_OUTGOING_KEY, true)
@@ -2192,6 +2205,7 @@ export function FourBasedChatThread({
 
   async function handleSendText() {
     if (sending || translatingOutgoing) return;
+    if (reviewLockRef.current && !approvedGermanRef.current) return;
     const text = draft.trim();
     if (!text && selectedVaultItems.length === 0) return;
 
@@ -2234,17 +2248,39 @@ export function FourBasedChatThread({
     try {
       let messageToSend = text;
 
-      if (autoTranslateOutgoing && text && !sendCaptionAsIs) {
+      if (approvedGermanRef.current) {
+        messageToSend = approvedGermanRef.current;
+        approvedGermanRef.current = null;
+      } else if (autoTranslateOutgoing && text && !sendCaptionAsIs) {
         setTranslatingOutgoing(true);
         try {
           const history: TranslateHistoryItem[] = messages
             .filter((m) => typeof m.message === 'string' && m.message.trim())
-            .slice(-MAX_TRANSLATION_HISTORY)
+            .slice(-(readStoredTranslationChoice().contextWindow || 20))
             .map((m) => ({
               role: m.user_id === providerUserId ? 'assistant' : 'user',
               content: m.message!.trim(),
             }));
-          messageToSend = await translateToGerman(text, history, '4based');
+          const choice = readStoredTranslationChoice();
+          const resolved = await resolveOutgoingTranslation(
+            {
+              text,
+              history,
+              platform: '4based',
+              creatorId,
+              fanId: fan.id || undefined,
+              fanContext: fanContextFrom({ preferredName: fan.name }),
+              ...choice,
+            },
+            translateProposedMessage
+          );
+          if (resolved.action === 'review') {
+            reviewLockRef.current = true;
+            setTranslationReview(resolved.review);
+            restoreComposer();
+            return;
+          }
+          messageToSend = resolved.text;
         } catch (err) {
           setSendError(
             err instanceof Error ? err.message : 'Translation failed. Message was not sent.'
@@ -2380,6 +2416,54 @@ export function FourBasedChatThread({
       }
     } finally {
       setSending(false);
+      setTranslatingOutgoing(false);
+    }
+  }
+
+  function rejectTranslationReview() {
+    const pending = translationReview;
+    reviewLockRef.current = false;
+    setTranslationReview(null);
+    if (pending?.eventId) {
+      void submitTranslationFeedback(pending.eventId, { decision: 'rejected' });
+    }
+  }
+
+  function acceptTranslationReview(german: string, edited: boolean) {
+    const pending = translationReview;
+    reviewLockRef.current = false;
+    setTranslationReview(null);
+    approvedGermanRef.current = german;
+    if (pending?.eventId) {
+      void submitTranslationFeedback(pending.eventId, {
+        decision: edited ? 'edited' : 'accepted',
+        editedText: edited ? german : undefined,
+      });
+    }
+    void handleSendText();
+  }
+
+  async function regenerateTranslation() {
+    if (!translationReview) return;
+    setTranslatingOutgoing(true);
+    setSendError(null);
+    try {
+      const resolved = await resolveOutgoingTranslation(
+        translationReview.request,
+        translateProposedMessage
+      );
+      if (resolved.action === 'review') {
+        reviewLockRef.current = true;
+        setTranslationReview(resolved.review);
+        return;
+      }
+      reviewLockRef.current = false;
+      approvedGermanRef.current = resolved.text;
+      setTranslationReview(null);
+      void handleSendText();
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : 'Translation failed. Message was not sent.');
+    } finally {
       setTranslatingOutgoing(false);
     }
   }
@@ -3319,6 +3403,17 @@ export function FourBasedChatThread({
         )}
 
         {sendError && <p className="text-xs text-red-400 mb-2">{sendError}</p>}
+        {translationReview && (
+          <TranslationReviewStrip
+            original={translationReview.original}
+            german={translationReview.german}
+            meta={translationReview.meta}
+            busy={translatingOutgoing || sending}
+            onAccept={acceptTranslationReview}
+            onReject={rejectTranslationReview}
+            onRegenerate={() => void regenerateTranslation()}
+          />
+        )}
         {translatingOutgoing && (
           <p className="text-xs text-gray-500 dark:text-zinc-500 mb-2">
             Translating to German…

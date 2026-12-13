@@ -31,16 +31,42 @@ function readOutputText(content) {
     .join('');
 }
 
-async function createResponse({ input, model } = {}) {
-  const response = await getClient().chat.completions.create({
-    model: model || process.env.OPENROUTER_MODEL || DEFAULT_OPENROUTER_MODEL,
+async function createResponse({ input, model, temperature, timeoutMs } = {}) {
+  const resolvedModel = model || process.env.OPENROUTER_MODEL || DEFAULT_OPENROUTER_MODEL;
+  const request = {
+    model: resolvedModel,
     messages: input,
-  });
-  const outputText = readOutputText(response.choices?.[0]?.message?.content);
-  return {
-    outputText,
-    usage: response.usage || null,
   };
+  if (typeof temperature === 'number') request.temperature = temperature;
+  const options = {};
+  if (timeoutMs) {
+    options.timeout = timeoutMs;
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      options.signal = AbortSignal.timeout(timeoutMs);
+    }
+  }
+
+  let lastError = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await getClient().chat.completions.create(request, options);
+      const outputText = readOutputText(response.choices?.[0]?.message?.content);
+      return {
+        outputText,
+        usage: response.usage || null,
+        model: resolvedModel,
+      };
+    } catch (error) {
+      lastError = error;
+      const status = error?.status || error?.statusCode;
+      if (status === 429 && attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw lastError;
 }
 
 module.exports = {

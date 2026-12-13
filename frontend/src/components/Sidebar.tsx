@@ -7,6 +7,7 @@ import {
   CalendarDays,
   ClipboardList,
   Clock3,
+  Languages,
   LayoutGrid,
   List,
   LogIn,
@@ -57,6 +58,8 @@ export type SidebarPage =
   | 'creators'
   | 'staff'
   | 'moderation'
+  | 'translatorAnalytics'
+  | 'translatorSettings'
   | 'account'
   | 'schedule'
   | 'marketing';
@@ -624,6 +627,15 @@ export default function Sidebar({ activePage = 'dashboard' }: { activePage?: Sid
             onClick={() => go('/dashboard/messaging')}
           />
         )}
+        {isManager && (
+          <NavItem
+            active={activePage === 'translatorAnalytics'}
+            title="Translator Analytics"
+            label="Translator Analytics"
+            icon={<Languages className="w-5 h-5" />}
+            onClick={() => go('/dashboard/translator')}
+          />
+        )}
 
         {canSendMass && (
           <>
@@ -709,7 +721,8 @@ export default function Sidebar({ activePage = 'dashboard' }: { activePage?: Sid
           hasPermission('creators.manage') ||
           hasPermission('staff.view') ||
           hasPermission('moderation.manage') ||
-          hasPermission('moderation.review')) && <GroupTitle>Management</GroupTitle>}
+          hasPermission('moderation.review') ||
+          isManager) && <GroupTitle>Management</GroupTitle>}
         {hasPermission('marketing.view') && (
           <NavItem
             active={activePage === 'marketing'}
@@ -744,6 +757,15 @@ export default function Sidebar({ activePage = 'dashboard' }: { activePage?: Sid
             label="Keyword Moderation"
             icon={<ShieldCheck className="w-5 h-5" />}
             onClick={() => go('/staff/moderation')}
+          />
+        )}
+        {isManager && (
+          <NavItem
+            active={activePage === 'translatorSettings'}
+            title="Translator Settings"
+            label="Translator Settings"
+            icon={<Languages className="w-5 h-5" />}
+            onClick={() => go('/staff/translator')}
           />
         )}
 

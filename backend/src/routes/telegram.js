@@ -1,4 +1,6 @@
 const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
@@ -55,12 +57,15 @@ const {
   B2StorageError,
   vaultOriginalKey,
   vaultThumbKey,
+  putVaultObject,
+  downloadVaultObjectToFile,
   presignVaultPut,
   headVaultObject,
   presignVaultObject,
   streamVaultObject,
   deleteVaultObjects,
 } = require('../services/b2Storage');
+const { prepareTelegramVideo, TelegramVideoError } = require('../services/telegramVideo');
 const { upsertMessageUnsend } = require('../services/messageUnsend');
 const {
   isChatCopyLocked,
@@ -104,7 +109,11 @@ function parseReplyToMessageId(value) {
 }
 
 function handleTelegramError(res, err, logLabel) {
-  if (err instanceof TelegramWorkerError || err instanceof B2StorageError) {
+  if (
+    err instanceof TelegramWorkerError ||
+    err instanceof B2StorageError ||
+    err instanceof TelegramVideoError
+  ) {
     return res.status(err.status || 400).json({ error: err.message });
   }
   console.error(logLabel, err);
@@ -1497,6 +1506,58 @@ async function findVaultFolder(creatorId, folderId) {
   return folder.rows[0] || null;
 }
 
+async function storePlayableVaultVideo({
+  kind,
+  storageKey,
+  fileName,
+  contentType,
+  byteSize,
+  width,
+  height,
+  duration,
+  hasThumb,
+  creatorId,
+  itemId,
+}) {
+  if (kind !== 'video') {
+    return {
+      byteSize,
+      fileName: fileName || null,
+      contentType,
+      width,
+      height,
+      duration,
+      thumbKey: hasThumb ? vaultThumbKey(creatorId, itemId) : null,
+    };
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'domx-vault-video-'));
+  try {
+    const src = path.join(dir, 'upload');
+    await downloadVaultObjectToFile(storageKey, src);
+    const prepared = await prepareTelegramVideo(src, dir, { fileName });
+    let nextSize = byteSize;
+    if (prepared.rewritten) {
+      nextSize = await putVaultObject(storageKey, prepared.filePath, 'video/mp4');
+    }
+    let thumbKey = hasThumb ? vaultThumbKey(creatorId, itemId) : null;
+    if (!thumbKey && prepared.thumbPath) {
+      thumbKey = vaultThumbKey(creatorId, itemId);
+      await putVaultObject(thumbKey, prepared.thumbPath, 'image/jpeg');
+    }
+    return {
+      byteSize: nextSize,
+      fileName: prepared.fileName,
+      contentType: 'video/mp4',
+      width: prepared.width || width,
+      height: prepared.height || height,
+      duration: prepared.duration || duration,
+      thumbKey,
+    };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 async function findVaultItemRow(creatorId, itemId) {
   const existing = await pool.query(
     `SELECT ${VAULT_ITEM_RETURNING}
@@ -1599,6 +1660,19 @@ router.post(
       if (thumbKey) {
         await headVaultObject(thumbKey);
       }
+      const storedVideo = await storePlayableVaultVideo({
+        kind: meta.kind,
+        storageKey,
+        fileName: meta.fileName,
+        contentType: meta.contentType,
+        byteSize: stored.contentLength,
+        width,
+        height,
+        duration,
+        hasThumb,
+        creatorId: creator.id,
+        itemId,
+      });
       try {
         const inserted = await pool.query(
           `INSERT INTO telegram_vault_items (
@@ -1613,14 +1687,14 @@ router.post(
             creator.id,
             folderId,
             meta.kind,
-            meta.fileName || null,
-            meta.contentType,
+            storedVideo.fileName,
+            storedVideo.contentType,
             storageKey,
-            thumbKey,
-            stored.contentLength,
-            width,
-            height,
-            duration,
+            storedVideo.thumbKey,
+            storedVideo.byteSize,
+            storedVideo.width,
+            storedVideo.height,
+            storedVideo.duration,
             req.user.id,
           ]
         );
