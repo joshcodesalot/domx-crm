@@ -33,7 +33,8 @@ async function recordTranslationEvent(entry) {
          "riskLevel", "intentChanged", "correctionReason", "requiresReview", significant,
          "formalPronounDetected", "commercialIssueDetected", "unsupportedPromiseDetected",
          flags, validation, confidence, "processingMs", model, "promptVersion",
-         "promptTokens", "completionTokens", "estimatedCostUsd"
+         "promptTokens", "completionTokens", "estimatedCostUsd",
+         "fanName", "contextEnglish"
        )
        VALUES (
          $1, $2, $3, $4, $5,
@@ -41,7 +42,8 @@ async function recordTranslationEvent(entry) {
          $10, $11, $12, $13, $14,
          $15, $16, $17,
          $18::jsonb, $19::jsonb, $20::jsonb, $21, $22, $23,
-         $24, $25, $26
+         $24, $25, $26,
+         $27, $28
        )
        RETURNING id`,
       [
@@ -71,6 +73,8 @@ async function recordTranslationEvent(entry) {
         entry.promptTokens || null,
         entry.completionTokens || null,
         cost,
+        entry.fanName || null,
+        entry.contextEnglish || null,
       ]
     );
     void maybePrune(settings.retentionDays).catch((error) => {
@@ -91,6 +95,8 @@ function mapEvent(row) {
     chatterName: row.chatterName || null,
     creatorId: row.creatorId,
     creatorName: row.creatorName || null,
+    fanName: row.fanName || null,
+    contextEnglish: row.contextEnglish || null,
     platform: row.platform,
     mode: row.mode,
     contextWindow: row.contextWindow,
@@ -243,7 +249,26 @@ async function translationAnalytics(query) {
   };
 }
 
-async function recordTranslationFeedback({ eventId, decision, editedText }) {
+async function glossGerman(text) {
+  const source = String(text || '').trim();
+  if (!source) return null;
+  try {
+    const { translateDeToEn } = require('../googleTranslate');
+    const english = await translateDeToEn(source);
+    return english || null;
+  } catch (error) {
+    console.error('Translation context English gloss failed:', error);
+    return null;
+  }
+}
+
+function fanNameFrom(fanContext) {
+  const preferred = String(fanContext?.preferredName || '').trim();
+  const nickname = String(fanContext?.nickname || '').trim();
+  return (preferred || nickname).slice(0, 120) || null;
+}
+
+async function recordTranslationFeedback({ eventId, decision, editedText, contextEnglish }) {
   const edited = typeof editedText === 'string' ? editedText.trim() : '';
   const manuallyEdited = decision === 'edited' || Boolean(edited);
   const result = await pool.query(
@@ -251,10 +276,11 @@ async function recordTranslationFeedback({ eventId, decision, editedText }) {
        "chatterDecision" = $2,
        "manuallyEdited" = $3,
        "editedText" = $4,
+       "contextEnglish" = CASE WHEN $5 THEN $6 ELSE "contextEnglish" END,
        "decidedAt" = NOW()
      WHERE id = $1
      RETURNING id`,
-    [eventId, decision, manuallyEdited, edited || null]
+    [eventId, decision, manuallyEdited, edited || null, manuallyEdited, contextEnglish || null]
   );
   return result.rows[0]?.id || null;
 }
@@ -262,6 +288,8 @@ async function recordTranslationFeedback({ eventId, decision, editedText }) {
 module.exports = {
   estimateCost,
   recordTranslationEvent,
+  glossGerman,
+  fanNameFrom,
   getTranslationEvent,
   listTranslationEvents,
   translationAnalytics,

@@ -202,6 +202,8 @@ export default function TranslatorAnalyticsPage() {
                 <th className="p-3">When</th>
                 <th className="p-3">Chatter</th>
                 <th className="p-3">Creator</th>
+                <th className="p-3">Fan</th>
+                <th className="p-3">Context</th>
                 <th className="p-3">Class</th>
                 <th className="p-3">Risk</th>
                 <th className="p-3">Decision</th>
@@ -215,6 +217,17 @@ export default function TranslatorAnalyticsPage() {
                   <td className="p-3 whitespace-nowrap">{new Date(event.createdAt).toLocaleString()}</td>
                   <td className="p-3">{event.chatterName || '—'}</td>
                   <td className="p-3">{event.creatorName || '—'}</td>
+                  <td className="p-3">{event.fanName || '—'}</td>
+                  <td className="p-3 max-w-xs space-y-1">
+                    <p>
+                      <span className="font-medium text-gray-500 dark:text-zinc-400">DE </span>
+                      {event.editedText || event.translatedText}
+                    </p>
+                    <p>
+                      <span className="font-medium text-gray-500 dark:text-zinc-400">EN </span>
+                      {event.contextEnglish || '—'}
+                    </p>
+                  </td>
                   <td className="p-3">{event.classification}</td>
                   <td className="p-3">{event.riskLevel}</td>
                   <td className="p-3">
@@ -227,7 +240,7 @@ export default function TranslatorAnalyticsPage() {
               ))}
               {events.length === 0 && (
                 <tr>
-                  <td className="p-3 text-gray-500" colSpan={8}>No flagged translations in this filter.</td>
+                  <td className="p-3 text-gray-500" colSpan={10}>No flagged translations in this filter.</td>
                 </tr>
               )}
             </tbody>

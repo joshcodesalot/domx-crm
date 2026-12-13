@@ -23,6 +23,7 @@ const {
   listTranslationEvents,
   translationAnalytics,
   recordTranslationFeedback,
+  glossGerman,
 } = require('../services/translation/events');
 
 const router = express.Router();
@@ -163,10 +164,13 @@ router.post('/events/:id/feedback', authenticate, async (req, res) => {
     if (!['accepted', 'rejected', 'edited'].includes(decision)) {
       return res.status(400).json({ error: 'Invalid decision' });
     }
+    const editedText = typeof req.body?.editedText === 'string' ? req.body.editedText.trim() : '';
+    const contextEnglish = editedText ? await glossGerman(editedText) : null;
     await recordTranslationFeedback({
       eventId: event.id,
       decision,
-      editedText: req.body?.editedText,
+      editedText,
+      contextEnglish,
     });
     const updated = await getTranslationEvent(event.id);
     return res.json({ event: updated });

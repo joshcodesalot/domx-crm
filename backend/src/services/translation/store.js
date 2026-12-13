@@ -182,8 +182,8 @@ async function loadTranslationContext({
   mode,
   contextWindow,
 }) {
-  const cleanPlatform = cleanPlatform(platform);
-  const key = `${cleanPlatform}:${creatorId || ''}`;
+  const platformName = cleanPlatform(platform);
+  const key = `${platformName}:${creatorId || ''}`;
   const hit = cache.get(key);
   let bundle = hit && hit.expires > Date.now() ? hit.value : null;
   if (!bundle) {
@@ -207,7 +207,7 @@ async function loadTranslationContext({
     let terms = [];
     try {
       profile = await loadProfile(creatorId);
-      terms = await loadTerms({ platform: cleanPlatform, creatorId });
+      terms = await loadTerms({ platform: platformName, creatorId });
     } catch (error) {
       console.error('Translator profile lookup failed:', error);
     }
@@ -223,7 +223,7 @@ async function loadTranslationContext({
   );
 
   let fan = sanitizeFanContext(fanContext);
-  if (cleanPlatform === 'telegram' && fanId) {
+  if (platformName === 'telegram' && fanId) {
     try {
       const stored = await loadTelegramFan(creatorId, fanId);
       fan = { ...stored, ...fan };
@@ -239,7 +239,7 @@ async function loadTranslationContext({
     mode: resolvedMode,
     contextWindow: resolvedWindow,
     fanContext: fan,
-    platform: cleanPlatform,
+    platform: platformName,
   };
 }
 

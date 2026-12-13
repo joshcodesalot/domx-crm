@@ -35,7 +35,6 @@ import {
 } from '@/components/fourbased/FourBasedChatPanels';
 import GermanTimeClock from '@/components/GermanTimeClock';
 import QuickEmojiBar from '@/components/QuickEmojiBar';
-import TranslationModeSelects from '@/components/TranslationModeSelects';
 import TranslationReviewStrip from '@/components/TranslationReviewStrip';
 import VaultMediaLightbox from '@/components/VaultMediaLightbox';
 import { useSyncedDrawer } from '@/context/ShellContext';
@@ -2044,7 +2043,6 @@ export function TelegramChatThread({
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          <TranslationModeSelects compact />
           <GermanTimeClock />
           {!isChannel && (
           <button

@@ -6724,6 +6724,8 @@ export interface TranslationEventRecord {
   chatterName: string | null;
   creatorId: string | null;
   creatorName: string | null;
+  fanName: string | null;
+  contextEnglish: string | null;
   platform: string | null;
   mode: string;
   proposedText: string;

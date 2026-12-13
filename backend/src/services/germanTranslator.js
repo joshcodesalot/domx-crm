@@ -3,6 +3,7 @@ const { createResponse } = require('./openRouterClient');
 const { skipsGermanTranslation } = require('./germanTranslationPolicy');
 const { runTranslation } = require('./translation/pipeline');
 const { PROMPT_VERSION } = require('./translation/constants');
+const { fanNameFrom, glossGerman } = require('./translation/events');
 
 const RECENT_TTL_MS = 15_000;
 const recentTranslations = new Map();
@@ -686,6 +687,7 @@ async function translateProposedMessage(options = {}) {
     const translatedText = stripBilingualWrapper(result.translatedText, original);
     if (!translatedText) throw new Error('Translation returned empty text');
     const processingMs = Date.now() - started;
+    const contextEnglish = await glossGerman(translatedText);
     const meta = {
       ...result.meta,
       translation: translatedText,
@@ -718,6 +720,8 @@ async function translateProposedMessage(options = {}) {
       promptVersion: meta.promptVersion,
       promptTokens: result.usage.promptTokens,
       completionTokens: result.usage.completionTokens,
+      fanName: fanNameFrom(context.fanContext),
+      contextEnglish,
     });
     return { translatedText, eventId, meta };
   })();
