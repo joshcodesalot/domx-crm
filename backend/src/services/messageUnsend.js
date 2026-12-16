@@ -9,10 +9,15 @@ function parseOptionalTimestamp(value) {
   return date.toISOString();
 }
 
-function dashboardLookupId(platform, platformMessageId) {
-  if (platform === '4based') return `4based:${platformMessageId}`;
-  if (platform === 'telegram') return `telegram:${platformMessageId}`;
-  return platformMessageId;
+function dashboardLookupIds(platform, platformMessageId, chatId) {
+  if (platform === '4based') return [`4based:${platformMessageId}`];
+  if (platform === 'telegram') {
+    const legacy = `telegram:${platformMessageId}`;
+    const chat = chatId == null ? '' : String(chatId).trim();
+    if (chat) return [`telegram:${chat}:${platformMessageId}`, legacy];
+    return [legacy];
+  }
+  return [platformMessageId];
 }
 
 async function upsertMessageUnsend({
@@ -27,13 +32,14 @@ async function upsertMessageUnsend({
   let text = typeof originalText === 'string' ? originalText.trim() : '';
 
   if (!text) {
-    const lookupId = dashboardLookupId(platform, platformMessageId);
+    const lookupIds = dashboardLookupIds(platform, platformMessageId, chatId);
     const fallback = await pool.query(
       `SELECT COALESCE(NULLIF("actualSentText", ''), NULLIF("englishMessage", ''), '') AS text
        FROM messaging_dashboard_entries
-       WHERE "creatorId" = $1 AND "maloumMessageId" = $2
+       WHERE "creatorId" = $1 AND "maloumMessageId" = ANY($2::text[])
+       ORDER BY array_position($2::text[], "maloumMessageId")
        LIMIT 1`,
-      [creatorId, lookupId]
+      [creatorId, lookupIds]
     );
     text = String(fallback.rows[0]?.text || '');
   }

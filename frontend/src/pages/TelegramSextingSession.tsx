@@ -34,6 +34,7 @@ import {
   resolveOutgoingTranslation,
   type TranslationReviewState,
 } from '@/lib/translationReview';
+import { telegramDashboardMessageId } from '@/lib/telegramDashboardId';
 import telegramIcon from '@/assets/telegram_icon.svg';
 
 const NEW_SESSION_ID = 'new';
@@ -244,29 +245,43 @@ export default function TelegramSextingSession() {
         )
       );
 
-      if (user?.id && result.telegramMessageId) {
-        void createMessagingDashboardEntry({
-          id: crypto.randomUUID(),
-          creatorId: block.creatorId,
-          creatorName: block.creatorName,
-          creatorAvatarUrl: block.creatorAvatarUrl,
-          chatterId: user.id,
-          chatterName: user.name,
-          chatterEmail: user.email,
-          chatId: session?.groupPeerId || '',
-          fanId: session?.groupPeerId || '',
-          fanUsername: session?.fanName || null,
-          maloumMessageId: `telegram:${result.telegramMessageId}`,
-          contentType: vaultItems.length ? 'media' : 'text',
-          englishMessage: english || null,
-          germanTranslatedMessage: textToSend || null,
-          actualSentText: textToSend || null,
-          mediaCount: vaultItems.length,
-          pictureCount: vaultItems.filter((item) => item.kind === 'photo').length,
-          videoCount: vaultItems.filter((item) => item.kind === 'video').length,
-          sentAt: new Date().toISOString(),
-        }).catch(() => {
-          // Persistence failures are non-blocking for the session UI.
+      const chatId = session?.groupPeerId || '';
+      const messageIds = (
+        result.telegramMessageIds?.length
+          ? result.telegramMessageIds
+          : result.telegramMessageId
+            ? [result.telegramMessageId]
+            : []
+      ).filter((id) => Boolean(id));
+      if (user?.id && chatId && messageIds.length) {
+        const chatterId = user.id;
+        const pictureCount = vaultItems.filter((item) => item.kind === 'photo').length;
+        const videoCount = vaultItems.filter((item) => item.kind === 'video').length;
+        messageIds.forEach((messageId, index) => {
+          const primary = index === 0;
+          void createMessagingDashboardEntry({
+            id: crypto.randomUUID(),
+            creatorId: block.creatorId,
+            creatorName: block.creatorName,
+            creatorAvatarUrl: block.creatorAvatarUrl,
+            chatterId,
+            chatterName: user.name,
+            chatterEmail: user.email,
+            chatId,
+            fanId: chatId,
+            fanUsername: session?.fanName || null,
+            maloumMessageId: telegramDashboardMessageId(chatId, messageId),
+            contentType: primary ? (vaultItems.length ? 'media' : 'text') : 'attribution',
+            englishMessage: primary ? english || null : null,
+            germanTranslatedMessage: primary ? textToSend || null : null,
+            actualSentText: primary ? textToSend || null : null,
+            mediaCount: primary ? vaultItems.length : 0,
+            pictureCount: primary ? pictureCount : 0,
+            videoCount: primary ? videoCount : 0,
+            sentAt: new Date().toISOString(),
+          }).catch(() => {
+            // Persistence failures are non-blocking for the session UI.
+          });
         });
       }
       toast.success(`Block ${block.blockIndex} sent`);

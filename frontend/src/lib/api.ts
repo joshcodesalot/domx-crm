@@ -5211,7 +5211,11 @@ export async function sendTelegramSextingSessionBlock(
   sessionId: string,
   blockId: string,
   input: { text?: string; englishText?: string; vaultIds?: string[] } = {}
-): Promise<{ session: TelegramSextingSession; telegramMessageId: string | null }> {
+): Promise<{
+  session: TelegramSextingSession;
+  telegramMessageId: string | null;
+  telegramMessageIds?: string[];
+}> {
   return request(
     `/api/telegram-sexting-sessions/${sessionId}/blocks/${blockId}/send`,
     {

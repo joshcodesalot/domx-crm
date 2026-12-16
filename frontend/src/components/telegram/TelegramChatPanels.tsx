@@ -104,6 +104,10 @@ import {
   type TranslateHistoryItem,
 } from '@/lib/api';
 import { telegramMessageIsLocked } from '@/lib/massMessageLock';
+import {
+  telegramDashboardMessageId,
+  telegramDashboardMessageIdLegacy,
+} from '@/lib/telegramDashboardId';
 
 const AUTO_TRANSLATE_OUTGOING_KEY = 'domx_auto_translate_outgoing';
 const AUTO_TRANSLATE_HISTORY_KEY = 'domx_auto_translate_history';
@@ -1700,48 +1704,53 @@ export function TelegramChatThread({
         );
       }
 
-      if (user?.id && sentMessages[0]) {
-        const first = sentMessages[0];
-        const dashboardMessageId = `telegram:${first.id}`;
+      if (user?.id && sentMessages.length) {
         const chatterName = user.name;
-        setMessageSenders((prev) => ({
-          ...prev,
-          [dashboardMessageId]: chatterName,
-        }));
         const pictureCount = attached.filter((item) => item.kind === 'photo').length;
         const videoCount = attached.filter((item) => item.kind === 'video').length;
-        void createMessagingDashboardEntry({
-          id: crypto.randomUUID(),
-          creatorId,
-          creatorName: creator?.displayName,
-          creatorUsername: creator?.username,
-          creatorAvatarUrl: creator?.avatarUrl,
-          chatterId: user.id,
-          chatterName,
-          chatterEmail: user.email,
-          chatId: peerId,
-          fanId: peerId,
-          fanUsername:
-            fan?.nickname?.trim() || fan?.displayName?.trim() || null,
-          maloumMessageId: dashboardMessageId,
-          contentType: attached.length ? 'media' : 'text',
-          englishMessage: englishDraft || null,
-          germanTranslatedMessage: messageToSend || null,
-          actualSentText: messageToSend || null,
-          mediaCount: attached.length,
-          pictureCount,
-          videoCount,
-          mediaJson: attached.length
-            ? attached.map((item) => ({
-                mediaId: item.id,
-                type: vaultMediaType(item.kind),
-                width: item.width || undefined,
-                height: item.height || undefined,
-              }))
-            : null,
-          sentAt: first.date || new Date().toISOString(),
-        }).catch(() => {
-          // Persistence failures are non-blocking for the chatter UI.
+        const fanUsername = fan?.nickname?.trim() || fan?.displayName?.trim() || null;
+        const mediaJson = attached.length
+          ? attached.map((item) => ({
+              mediaId: item.id,
+              type: vaultMediaType(item.kind),
+              width: item.width || undefined,
+              height: item.height || undefined,
+            }))
+          : null;
+        setMessageSenders((prev) => {
+          const next = { ...prev };
+          for (const msg of sentMessages) {
+            next[telegramDashboardMessageId(peerId, msg.id)] = chatterName;
+          }
+          return next;
+        });
+        sentMessages.forEach((msg, index) => {
+          const primary = index === 0;
+          void createMessagingDashboardEntry({
+            id: crypto.randomUUID(),
+            creatorId,
+            creatorName: creator?.displayName,
+            creatorUsername: creator?.username,
+            creatorAvatarUrl: creator?.avatarUrl,
+            chatterId: user.id,
+            chatterName,
+            chatterEmail: user.email,
+            chatId: peerId,
+            fanId: peerId,
+            fanUsername,
+            maloumMessageId: telegramDashboardMessageId(peerId, msg.id),
+            contentType: primary ? (attached.length ? 'media' : 'text') : 'attribution',
+            englishMessage: primary ? englishDraft || null : null,
+            germanTranslatedMessage: primary ? messageToSend || null : null,
+            actualSentText: primary ? messageToSend || null : null,
+            mediaCount: primary ? attached.length : 0,
+            pictureCount: primary ? pictureCount : 0,
+            videoCount: primary ? videoCount : 0,
+            mediaJson: primary ? mediaJson : null,
+            sentAt: msg.date || new Date().toISOString(),
+          }).catch(() => {
+            // Persistence failures are non-blocking for the chatter UI.
+          });
         });
       }
 
@@ -1819,7 +1828,7 @@ export function TelegramChatThread({
     setReplyTarget(null);
     onMarkedRead?.(peerId);
     if (!user?.id) return;
-    const dashboardMessageId = `telegram:${message.id}`;
+    const dashboardMessageId = telegramDashboardMessageId(peerId, message.id);
     const chatterName = user.name;
     setMessageSenders((prev) => ({
       ...prev,
@@ -2245,7 +2254,8 @@ export function TelegramChatThread({
             !historyEn &&
             (!autoTranslateHistory || !autoTranslateMessageIds.has(msg.id));
           const sentBy = msg.isOutgoing
-            ? messageSenders[`telegram:${msg.id}`]
+            ? messageSenders[telegramDashboardMessageId(peerId, msg.id)] ||
+              messageSenders[telegramDashboardMessageIdLegacy(msg.id)]
             : undefined;
           const readMark =
             msg.isOutgoing && !msg.deleted && !isGroup && !isChannel

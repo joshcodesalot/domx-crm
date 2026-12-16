@@ -573,7 +573,10 @@ router.post('/:id/blocks/:blockId/send', async (req, res) => {
       englishDraft: typeof englishText === 'string' ? englishText : '',
       chatter: req.user,
     });
-    const firstId = sentMessages[0]?.id ? String(sentMessages[0].id) : null;
+    const messageIds = sentMessages
+      .map((msg) => (msg?.id != null ? String(msg.id) : ''))
+      .filter(Boolean);
+    const firstId = messageIds[0] || null;
     await pool.query(
       `UPDATE telegram_sexting_session_blocks
        SET "englishText" = $1,
@@ -595,6 +598,7 @@ router.post('/:id/blocks/:blockId/send', async (req, res) => {
     return res.json({
       session: serializeSession(refreshed, blocks),
       telegramMessageId: firstId,
+      telegramMessageIds: messageIds,
     });
   } catch (err) {
     return handleTelegramError(res, err, 'Send telegram sexting block error:');
