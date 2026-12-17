@@ -121,7 +121,7 @@ function handleTelegramError(res, err, logLabel) {
 }
 
 const FOLDER_NAME_MAX = 120;
-const VAULT_UPLOAD_MAX_BYTES = 1024 * 1024 * 1024;
+const VAULT_UPLOAD_MAX_BYTES = Math.floor(1.5 * 1024 * 1024 * 1024);
 
 function authenticateMedia(req, res, next) {
   if (!req.headers.authorization && typeof req.query.access_token === 'string') {
@@ -1494,7 +1494,7 @@ router.get(
 
 function vaultUploadSizeError(byteSize) {
   if (!Number.isSafeInteger(byteSize) || byteSize <= 0) return 'byteSize is required';
-  if (byteSize > VAULT_UPLOAD_MAX_BYTES) return 'Files must be 1 GB or smaller';
+  if (byteSize > VAULT_UPLOAD_MAX_BYTES) return 'Files must be 1.5 GB or smaller';
   return null;
 }
 

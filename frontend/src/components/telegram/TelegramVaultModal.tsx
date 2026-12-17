@@ -55,7 +55,7 @@ import {
 } from '@/lib/vaultListingCache';
 
 const PAGE_SIZE = 60;
-const MAX_VAULT_UPLOAD_BYTES = 1024 * 1024 * 1024;
+const MAX_VAULT_UPLOAD_BYTES = Math.floor(1.5 * 1024 * 1024 * 1024);
 const VAULT_MEDIA_EXT =
   /\.(jpe?g|png|gif|webp|bmp|heic|heif|avif|tiff?|mp4|mov|webm|mkv|avi|m4v|ogg|opus|mp3|m4a|wav|aac)$/i;
 
@@ -788,7 +788,7 @@ export default function TelegramVaultModal({
     }
     const warningParts: string[] = [];
     if (skippedType) warningParts.push('Only photos, videos, and audio can be added to the vault');
-    if (skippedSize) warningParts.push('Files larger than 1 GB were skipped');
+    if (skippedSize) warningParts.push('Files larger than 1.5 GB were skipped');
     const warning = warningParts.length ? `${warningParts.join('. ')}.` : null;
     if (!accepted.length) {
       setError(warning || 'No photos, videos, or audio to upload.');
@@ -1053,6 +1053,8 @@ export default function TelegramVaultModal({
     void loadItems({ append: true });
   }
 
+  const openFolder = folders.find((folder) => folder.id === folderId) || null;
+
   return (
     <div
       className={`fixed inset-0 flex items-center justify-center p-4 sm:p-6 animate-fade-in ${
@@ -1234,7 +1236,7 @@ export default function TelegramVaultModal({
             <h4 className="hidden md:block text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-zinc-500 mb-3 px-0.5">
               Folders
             </h4>
-            <div className="flex md:grid md:grid-cols-2 gap-2">
+            <div className="flex md:grid md:grid-cols-2 gap-2 items-start">
               {folders.map((folder) => {
                 const active = folderId === folder.id;
                 const dropTarget = dropFolderId === folder.id;
@@ -1250,46 +1252,28 @@ export default function TelegramVaultModal({
                     onDragOver={(event) => handleFolderDragOver(event, folder)}
                     onDragLeave={(event) => handleFolderDragLeave(event, folder.id)}
                     onDrop={(event) => handleFolderDrop(event, folder)}
-                    className={`relative aspect-square w-24 shrink-0 md:w-auto rounded-xl overflow-hidden group ${
-                      dropTarget || active
-                        ? 'ring-2 ring-domx-500 ring-offset-2 ring-offset-white dark:ring-offset-zinc-950'
-                        : 'border border-gray-200 dark:border-zinc-800'
-                    } ${dragging ? 'opacity-40' : ''}`}
+                    className={`w-24 shrink-0 md:w-auto md:min-w-0 group ${dragging ? 'opacity-40' : ''}`}
                   >
-                    {coverSrc ? (
-                      <div className="absolute inset-0">
-                        <VaultThumbImg key={coverSrc} src={coverSrc} kind={folder.coverKind || 'photo'} />
-                      </div>
-                    ) : (
-                      <div className="absolute inset-0 flex items-center justify-center bg-gray-100 dark:bg-zinc-900 text-gray-400 dark:text-zinc-500">
-                        {active ? (
-                          <FolderOpen className="w-6 h-6 text-domx-400" />
-                        ) : (
-                          <Folder className="w-6 h-6" />
-                        )}
-                      </div>
-                    )}
-                    {renaming ? (
-                      <input
-                        value={renameDraft}
-                        autoFocus
-                        onChange={(event) => setRenameDraft(event.target.value)}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') {
-                            event.preventDefault();
-                            void commitRename(folder.id);
-                          } else if (event.key === 'Escape') {
-                            event.preventDefault();
-                            cancelRename();
-                          }
-                        }}
-                        onBlur={() => {
-                          void commitRename(folder.id);
-                        }}
-                        className="absolute inset-x-1 bottom-1 z-20 px-1.5 py-1 text-xs rounded-md border border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                        aria-label={`Rename ${folder.name}`}
-                      />
-                    ) : (
+                    <div
+                      className={`relative aspect-square rounded-xl overflow-hidden ${
+                        dropTarget || active
+                          ? 'ring-2 ring-domx-500 ring-offset-2 ring-offset-white dark:ring-offset-zinc-950'
+                          : 'border border-gray-200 dark:border-zinc-800'
+                      }`}
+                    >
+                      {coverSrc ? (
+                        <div className="absolute inset-0">
+                          <VaultThumbImg key={coverSrc} src={coverSrc} kind={folder.coverKind || 'photo'} />
+                        </div>
+                      ) : (
+                        <div className="absolute inset-0 flex items-center justify-center bg-gray-100 dark:bg-zinc-900 text-gray-400 dark:text-zinc-500">
+                          {active ? (
+                            <FolderOpen className="w-6 h-6 text-domx-400" />
+                          ) : (
+                            <Folder className="w-6 h-6" />
+                          )}
+                        </div>
+                      )}
                       <button
                         type="button"
                         draggable
@@ -1310,42 +1294,72 @@ export default function TelegramVaultModal({
                         onClick={() => setFolderId(folder.id)}
                         className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing"
                         aria-label={folder.name}
-                      >
-                        <span className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/80 via-black/35 to-transparent px-1.5 pt-4 pb-1 text-left text-[11px] font-medium text-white truncate">
-                          {folder.name}
-                        </span>
-                      </button>
-                    )}
-                    {dropTarget && (
-                      <span className="pointer-events-none absolute inset-0 z-10 bg-domx-600/20" />
-                    )}
-                    {inserting && (
-                      <span
-                        className={`pointer-events-none absolute z-20 rounded-full bg-domx-400 ${
-                          inserting === 'left'
-                            ? 'left-0 inset-y-1 w-0.5'
-                            : inserting === 'right'
-                              ? 'right-0 inset-y-1 w-0.5'
-                              : inserting === 'top'
-                                ? 'top-0 inset-x-1 h-0.5'
-                                : 'bottom-0 inset-x-1 h-0.5'
-                        }`}
                       />
-                    )}
-                    {!renaming && (
+                      {dropTarget && (
+                        <span className="pointer-events-none absolute inset-0 z-10 bg-domx-600/20" />
+                      )}
+                      {inserting && (
+                        <span
+                          className={`pointer-events-none absolute z-20 rounded-full bg-domx-400 ${
+                            inserting === 'left'
+                              ? 'left-0 inset-y-1 w-0.5'
+                              : inserting === 'right'
+                                ? 'right-0 inset-y-1 w-0.5'
+                                : inserting === 'top'
+                                  ? 'top-0 inset-x-1 h-0.5'
+                                  : 'bottom-0 inset-x-1 h-0.5'
+                          }`}
+                        />
+                      )}
+                      {!renaming && (
+                        <button
+                          type="button"
+                          draggable={false}
+                          onMouseDown={(event) => event.stopPropagation()}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            beginRename(folder);
+                          }}
+                          className="absolute top-1 right-1 z-20 p-1 rounded-md bg-black/55 text-white opacity-100 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100"
+                          aria-label={`Rename ${folder.name}`}
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                    {renaming ? (
+                      <input
+                        value={renameDraft}
+                        autoFocus
+                        onChange={(event) => setRenameDraft(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault();
+                            void commitRename(folder.id);
+                          } else if (event.key === 'Escape') {
+                            event.preventDefault();
+                            cancelRename();
+                          }
+                        }}
+                        onBlur={() => {
+                          void commitRename(folder.id);
+                        }}
+                        className="mt-1 w-full px-1.5 py-1 text-xs rounded-md border border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                        aria-label={`Rename ${folder.name}`}
+                      />
+                    ) : (
                       <button
                         type="button"
-                        draggable={false}
-                        onMouseDown={(event) => event.stopPropagation()}
-                        onClick={(event) => {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          beginRename(folder);
-                        }}
-                        className="absolute top-1 right-1 z-20 p-1 rounded-md bg-black/55 text-white opacity-100 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100"
-                        aria-label={`Rename ${folder.name}`}
+                        onClick={() => setFolderId(folder.id)}
+                        title={folder.name}
+                        className={`mt-1 w-full text-left text-[11px] leading-snug line-clamp-2 ${
+                          active
+                            ? 'font-semibold text-domx-600 dark:text-domx-400'
+                            : 'font-medium text-gray-700 dark:text-zinc-200'
+                        }`}
                       >
-                        <Pencil className="w-3 h-3" />
+                        {folder.name}
                       </button>
                     )}
                   </div>
@@ -1383,6 +1397,11 @@ export default function TelegramVaultModal({
           </div>
 
           <div className="flex-1 flex flex-col min-w-0">
+            {openFolder && (
+              <h3 className="px-3 pt-3 text-sm font-semibold text-gray-900 dark:text-white break-words">
+                {openFolder.name}
+              </h3>
+            )}
             <div className="p-3 border-b border-gray-200 dark:border-zinc-800/60 flex gap-2 overflow-x-auto shrink-0">
               {(
                 [
