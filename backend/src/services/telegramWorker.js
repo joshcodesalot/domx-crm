@@ -197,6 +197,7 @@ function markedPeerIdFromRaw(peer) {
 
 function subscribeUpdates(creatorId, client) {
   const handler = (msg) => {
+    invalidateDialogList(creatorId);
     const peerId = String(msg.chat?.id || '');
     const messageId = msg.id;
     void relayUpdate(creatorId, 'new_message', {
@@ -215,6 +216,7 @@ function subscribeUpdates(creatorId, client) {
     }
   };
   const editHandler = (msg) => {
+    invalidateDialogList(creatorId);
     void relayUpdate(creatorId, 'edit_message', {
       peerId: String(msg.chat?.id || ''),
       messageId: msg.id,
@@ -226,6 +228,7 @@ function subscribeUpdates(creatorId, client) {
     const peerId = markedPeerIdFromRaw(update.peer);
     const messageId = update.msgId;
     if (!peerId || messageId == null) return;
+    invalidateDialogList(creatorId);
     void relayUpdate(creatorId, 'message_reaction', {
       peerId,
       messageId,
@@ -1559,8 +1562,47 @@ async function getClient(creatorId) {
 }
 
 const DIALOG_FLOOD_RETRY_MAX_SECONDS = 20;
+const DIALOG_LIST_TTL_MS = 8_000;
 const dialogFloodUntil = new Map();
 const dialogListInflight = new Map();
+/** @type {Map<string, { expiresAt: number, limit: number, dialogs: object[] }>} */
+const dialogListCache = new Map();
+/** @type {Map<string, number>} */
+const dialogListGeneration = new Map();
+/** @type {Map<string, Promise<object>>} */
+const messageListInflight = new Map();
+
+function dialogListLimit(limit) {
+  return Math.min(Math.max(Number(limit) || 80, 1), 200);
+}
+
+function invalidateDialogList(creatorId) {
+  const key = String(creatorId);
+  dialogListCache.delete(key);
+  dialogListGeneration.set(key, (dialogListGeneration.get(key) || 0) + 1);
+}
+
+function rememberDialogList(creatorId, limit, dialogs, generation) {
+  const key = String(creatorId);
+  if ((dialogListGeneration.get(key) || 0) !== generation) return;
+  dialogListCache.set(key, {
+    expiresAt: Date.now() + DIALOG_LIST_TTL_MS,
+    limit,
+    dialogs,
+  });
+}
+
+function freshDialogList(creatorId, limit) {
+  const key = String(creatorId);
+  const entry = dialogListCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    dialogListCache.delete(key);
+    return null;
+  }
+  if (entry.limit !== limit) return null;
+  return entry.dialogs.slice();
+}
 
 function floodWaitSeconds(err) {
   const fromField = Number(err?.seconds);
@@ -1618,12 +1660,22 @@ async function throwIfDialogFlood(creatorId, err) {
 }
 
 async function listDialogs(creatorId, { limit = 80 } = {}) {
-  const existing = dialogListInflight.get(creatorId);
+  const cap = dialogListLimit(limit);
+  const cached = freshDialogList(creatorId, cap);
+  if (cached) return cached;
+  const inflightKey = `${creatorId}:${cap}`;
+  const existing = dialogListInflight.get(inflightKey);
   if (existing) return existing;
-  const work = listDialogsOnce(creatorId, { limit }).finally(() => {
-    if (dialogListInflight.get(creatorId) === work) dialogListInflight.delete(creatorId);
-  });
-  dialogListInflight.set(creatorId, work);
+  const generation = dialogListGeneration.get(String(creatorId)) || 0;
+  const work = listDialogsOnce(creatorId, { limit: cap })
+    .then((dialogs) => {
+      rememberDialogList(creatorId, cap, dialogs, generation);
+      return dialogs;
+    })
+    .finally(() => {
+      if (dialogListInflight.get(inflightKey) === work) dialogListInflight.delete(inflightKey);
+    });
+  dialogListInflight.set(inflightKey, work);
   return work;
 }
 
@@ -1668,7 +1720,11 @@ async function collectDialogs(creatorId, limit = 80) {
       ...dmCountryFields(peer, kind),
     });
   }
-  await mapWithLimit(peers, FANOUT_CONCURRENCY, (peer) => upsertFanProfile(creatorId, peer));
+  void mapWithLimit(peers, FANOUT_CONCURRENCY, (peer) => upsertFanProfile(creatorId, peer)).catch(
+    (err) => {
+      console.warn('[telegram] Fan profile upsert failed:', err.message || err);
+    }
+  );
   const profiles = await loadProfiles(
     creatorId,
     dialogs.map((d) => d.peerId)
@@ -1823,7 +1879,36 @@ async function markPeerRead(client, peerId, { creatorId, force = false } = {}) {
   }
 }
 
-async function listMessages(
+function messageListInflightKey(creatorId, peerId, options) {
+  const limit = Math.min(Math.max(Number(options.limit) || 50, 1), 100);
+  const offsetId = options.offsetId ?? '';
+  const offsetDate = options.offsetDate ?? '';
+  const markRead = options.markRead === false ? '0' : '1';
+  return `${creatorId}:${peerId}:${limit}:${offsetId}:${offsetDate}:${markRead}`;
+}
+
+async function listMessages(creatorId, peerId, options = {}) {
+  const key = messageListInflightKey(creatorId, peerId, options);
+  const existing = messageListInflight.get(key);
+  if (existing) return existing;
+  const work = listMessagesOnce(creatorId, peerId, options).finally(() => {
+    if (messageListInflight.get(key) === work) messageListInflight.delete(key);
+  });
+  messageListInflight.set(key, work);
+  return work;
+}
+
+async function getHistoryForPeer(client, creatorId, numericId, params) {
+  try {
+    return { history: await client.getHistory(numericId, params), recovered: false };
+  } catch (err) {
+    if (!isPeerCacheMiss(err)) throw err;
+  }
+  await ensureCachedPeer(client, creatorId, numericId);
+  return { history: await client.getHistory(numericId, params), recovered: true };
+}
+
+async function listMessagesOnce(
   creatorId,
   peerId,
   { limit = 50, offsetId, offsetDate, markRead = true } = {}
@@ -1833,12 +1918,11 @@ async function listMessages(
   if (!Number.isFinite(numericId)) {
     throw new TelegramWorkerError('Invalid chat id');
   }
-  await ensureCachedPeer(client, creatorId, numericId);
   const clamped = Math.min(Math.max(Number(limit) || 50, 1), 100);
   const numericOffsetId = Number(offsetId);
   const hasOffset = Number.isFinite(numericOffsetId) && numericOffsetId > 0;
   const numericOffsetDate = Number(offsetDate);
-  const readCursorPromise = hasOffset
+  let readCursorPromise = hasOffset
     ? Promise.resolve(null)
     : outgoingReadCursor(client, numericId);
   const selfPromise = (async () => {
@@ -1850,7 +1934,11 @@ async function listMessages(
       return null;
     }
   })();
-  const history = await client.getHistory(numericId, {
+  const profilesPromise = loadProfiles(creatorId, [String(numericId)]).catch((err) => {
+    console.warn('[telegram] Fan profile load failed:', err.message || err);
+    return new Map();
+  });
+  const historyParams = {
     limit: clamped,
     ...(hasOffset
       ? {
@@ -1860,7 +1948,12 @@ async function listMessages(
           },
         }
       : {}),
-  });
+  };
+  const loaded = await getHistoryForPeer(client, creatorId, numericId, historyParams);
+  if (loaded.recovered && !hasOffset) {
+    readCursorPromise = outgoingReadCursor(client, numericId);
+  }
+  const history = loaded.history;
   const nextRaw = history.next || null;
   const messages = [...history]
     .map(serializeMessage)
@@ -1888,19 +1981,22 @@ async function listMessages(
     }
   }
   if (peer && !hasOffset) {
-    await upsertFanProfile(creatorId, peer);
+    void upsertFanProfile(creatorId, peer).catch((err) => {
+      console.warn('[telegram] Fan profile upsert failed:', err.message || err);
+    });
     void cachePeerAvatar(creatorId, client, peer).catch(() => undefined);
   }
   if (!hasOffset && markRead !== false) {
-    await markPeerRead(client, numericId, { creatorId });
+    void markPeerRead(client, numericId, { creatorId });
   }
-  const profiles = await loadProfiles(creatorId, [String(numericId)]);
+  const profiles = await profilesPromise;
   const profile = profiles.get(String(numericId));
   const kind = peerKind(peer);
   const withSenders =
-    kind === 'group'
-      ? await attachSenderAvatars(creatorId, client, messages)
-      : messages;
+    kind === 'group' ? await attachStoredSenderAvatars(creatorId, messages) : messages;
+  if (kind === 'group') {
+    scheduleMissingSenderAvatars(creatorId, client, messages);
+  }
   scheduleChatThumbPrewarm(creatorId, String(numericId), withSenders);
   const readOutboxMaxId = await readCursorPromise;
   const selfId = await selfPromise;
@@ -2082,14 +2178,65 @@ async function listChatMembers(creatorId, peerId) {
   };
 }
 
-async function attachSenderAvatars(creatorId, client, messages) {
-  const senderIds = [
+function senderIdsFromMessages(messages) {
+  return [
     ...new Set(
-      messages
+      (Array.isArray(messages) ? messages : [])
         .filter((msg) => !msg.isOutgoing && msg.senderId)
         .map((msg) => msg.senderId)
     ),
   ];
+}
+
+async function attachStoredSenderAvatars(creatorId, messages) {
+  const senderIds = senderIdsFromMessages(messages);
+  if (!senderIds.length) return messages;
+  const senderProfiles = await loadProfiles(creatorId, senderIds);
+  return messages.map((msg) => {
+    if (msg.isOutgoing || !msg.senderId) return msg;
+    return {
+      ...msg,
+      senderAvatarUrl: senderProfiles.get(msg.senderId)?.avatarUrl || null,
+    };
+  });
+}
+
+function scheduleMissingSenderAvatars(creatorId, client, messages) {
+  const senderIds = senderIdsFromMessages(messages);
+  if (!senderIds.length) return;
+  void refreshMissingSenderAvatars(creatorId, client, senderIds).catch((err) => {
+    console.warn('[telegram] Sender avatar refresh failed:', err.message || err);
+  });
+}
+
+async function refreshMissingSenderAvatars(creatorId, client, senderIds) {
+  const profiles = await loadProfiles(creatorId, senderIds);
+  const missing = senderIds.filter((id) => {
+    const profile = profiles.get(id);
+    return !profile?.avatarUrl || !fanAvatarFileExists(profile.avatarUrl);
+  });
+  if (!missing.length) return;
+  const numericIds = missing.map((id) => Number(id)).filter((id) => Number.isFinite(id));
+  let users = [];
+  try {
+    users = numericIds.length ? await client.getUsers(numericIds) : [];
+  } catch {
+    users = [];
+  }
+  const userList = Array.isArray(users) ? users : users ? [users] : [];
+  await mapWithLimit(userList, FANOUT_CONCURRENCY, async (user) => {
+    if (!user) return;
+    try {
+      await upsertFanProfile(creatorId, user);
+      await cachePeerAvatar(creatorId, client, user);
+    } catch {
+      // best-effort
+    }
+  });
+}
+
+async function attachSenderAvatars(creatorId, client, messages) {
+  const senderIds = senderIdsFromMessages(messages);
   if (!senderIds.length) return messages;
 
   const numericIds = senderIds
@@ -2111,14 +2258,7 @@ async function attachSenderAvatars(creatorId, client, messages) {
       // best-effort
     }
   });
-  const senderProfiles = await loadProfiles(creatorId, senderIds);
-  return messages.map((msg) => {
-    if (msg.isOutgoing || !msg.senderId) return msg;
-    return {
-      ...msg,
-      senderAvatarUrl: senderProfiles.get(msg.senderId)?.avatarUrl || null,
-    };
-  });
+  return attachStoredSenderAvatars(creatorId, messages);
 }
 
 async function sendText(creatorId, peerId, text, { replyToMessageId } = {}) {
@@ -3138,9 +3278,17 @@ async function awaitCachedSelfDestructThumb(creatorId, peerId, messageId) {
   return null;
 }
 
+function readyChatThumb(creatorId, peerId, messageId) {
+  const dest = chatThumbAbs(creatorId, peerId, messageId);
+  if (!cachedJpegReady(dest)) return null;
+  return { filePath: dest, mimeType: 'image/jpeg', kind: 'photo' };
+}
+
 async function getCachedMessageMedia(creatorId, peerId, messageId, variant) {
   const wantThumb = variant !== 'full';
   if (wantThumb) {
+    const onDisk = readyChatThumb(creatorId, peerId, messageId);
+    if (onDisk) return onDisk;
     const ready = await awaitCachedSelfDestructThumb(creatorId, peerId, messageId);
     if (ready) return ready;
   } else {
@@ -3419,17 +3567,50 @@ async function prewarmChatThumb(creatorId, peerId, messageId) {
   }
 }
 
+const CHAT_THUMB_PREWARM_LIMIT = 12;
+
+function messageRecency(msg) {
+  const date = Date.parse(msg?.date || '');
+  const id = Number(msg?.id);
+  return {
+    date: Number.isFinite(date) ? date : 0,
+    id: Number.isFinite(id) ? id : 0,
+  };
+}
+
+function selectChatThumbPrewarmIds(
+  messages,
+  { limit = CHAT_THUMB_PREWARM_LIMIT, hasThumb } = {}
+) {
+  const cap = Math.max(0, Number(limit) || 0);
+  if (!cap) return [];
+  const visual = (Array.isArray(messages) ? messages : []).filter(
+    (msg) =>
+      msg &&
+      msg.hasMedia &&
+      msg.id &&
+      !msg.selfDestruct &&
+      (isVisualMediaKind(msg.kind) || isStickerKind(msg.kind))
+  );
+  visual.sort((a, b) => {
+    const left = messageRecency(a);
+    const right = messageRecency(b);
+    if (right.date !== left.date) return right.date - left.date;
+    return right.id - left.id;
+  });
+  const ids = [];
+  for (const msg of visual) {
+    if (typeof hasThumb === 'function' && hasThumb(msg)) continue;
+    ids.push(String(msg.id));
+    if (ids.length >= cap) break;
+  }
+  return ids;
+}
+
 function scheduleChatThumbPrewarm(creatorId, peerId, messages) {
-  const ids = (Array.isArray(messages) ? messages : [])
-    .filter(
-      (msg) =>
-        msg &&
-        msg.hasMedia &&
-        msg.id &&
-        !msg.selfDestruct &&
-        (isVisualMediaKind(msg.kind) || isStickerKind(msg.kind))
-    )
-    .map((msg) => msg.id);
+  const ids = selectChatThumbPrewarmIds(messages, {
+    hasThumb: (msg) => cachedJpegReady(chatThumbAbs(creatorId, peerId, msg.id)),
+  });
   if (!ids.length) return;
   void Promise.all(ids.map((id) => prewarmChatThumb(creatorId, peerId, id)));
 }
@@ -3564,17 +3745,11 @@ async function resolveUsername(creatorId, username) {
 }
 
 async function unreadCount(creatorId, { hideService = false } = {}) {
-  assertDialogsAllowed(creatorId);
-  const client = await getClient(creatorId);
+  const dialogs = await listDialogs(creatorId, { limit: 80 });
   let messages = 0;
-  try {
-    for await (const dialog of client.iterDialogs({ limit: 80 })) {
-      if (!isInboxPeer(dialog.peer)) continue;
-      if (hideService && isTelegramServicePeer(dialog.peer)) continue;
-      messages += Number(dialog.unreadCount) || 0;
-    }
-  } catch (err) {
-    await throwIfDialogFlood(creatorId, err);
+  for (const dialog of dialogs) {
+    if (hideService && isTelegramServiceDialog(dialog)) continue;
+    messages += Number(dialog.unreadCount) || 0;
   }
   return { messages, notifications: 0 };
 }
@@ -4287,6 +4462,7 @@ module.exports = {
   uploadVaultMedia,
   deleteSavedVaultMessage,
   getCachedMessageMedia,
+  selectChatThumbPrewarmIds,
   streamChatVideo,
   getCachedVaultMedia,
   prewarmVaultThumb,

@@ -6,6 +6,7 @@ import CreatorAvatar from '@/components/CreatorAvatar';
 import FanslyFanPanel from '@/components/fansly/FanslyFanPanel';
 import FanslyKindBadge from '@/components/fansly/FanslyKindBadge';
 import QuickEmojiBar from '@/components/QuickEmojiBar';
+import FittedMediaPlayer from '@/components/FittedMediaPlayer';
 import VaultMediaLightbox from '@/components/VaultMediaLightbox';
 import { useAuth } from '@/context/AuthContext';
 import { useConfirm } from '@/context/ConfirmDialogContext';
@@ -126,6 +127,50 @@ function formatFanslyPrice(price: number): string {
 
 function isFanslyVideo(item: { kind?: string | null; mediaType?: number | null }): boolean {
   return fanslyMediaKind(item) === 'video';
+}
+
+function FanslyChatMedia({
+  creatorId,
+  item,
+  onOpen,
+}: {
+  creatorId: string;
+  item: FanslyAttachmentMedia;
+  onOpen: (item: FanslyAttachmentMedia) => void;
+}) {
+  const previewSrc = fanslyVaultPreviewSrc(creatorId, item);
+  const video = isFanslyVideo(item);
+  const opened = fanslyOpenSrc(creatorId, item);
+
+  if (video && opened?.kind === 'video') {
+    return (
+      <FittedMediaPlayer
+        url={opened.url}
+        kind="video"
+        poster={opened.poster}
+        fallbackUrl={opened.fallbackUrl}
+        layout="inline"
+        onExpand={() => onOpen(item)}
+      />
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      aria-label={video ? 'Play video' : 'View picture'}
+      onClick={() => onOpen(item)}
+      className="relative block max-w-full overflow-hidden rounded-md bg-black/10"
+    >
+      {previewSrc ? (
+        <img src={previewSrc} alt="" className="max-h-72 max-w-full object-contain" />
+      ) : (
+        <span className="flex h-16 w-24 items-center justify-center px-1 text-[10px]">
+          Media
+        </span>
+      )}
+    </button>
+  );
 }
 
 function formatDuration(seconds?: number | null): string {
@@ -1794,32 +1839,14 @@ export default function ChatterFansly() {
                         ))}
                         {media.length > 0 && selectedCreatorId && (
                           <div className="flex flex-wrap gap-1 mb-1">
-                            {media.map((item) => {
-                              const previewSrc = fanslyVaultPreviewSrc(selectedCreatorId, item);
-                              const video = isFanslyVideo(item);
-                              return (
-                                <button
-                                  key={item.mediaId}
-                                  type="button"
-                                  aria-label={video ? 'Play video' : 'View picture'}
-                                  onClick={() => openViewer(item)}
-                                  className="relative h-16 w-16 overflow-hidden rounded-md bg-black/10"
-                                >
-                                  {previewSrc ? (
-                                    <img src={previewSrc} alt="" className="h-full w-full object-cover" />
-                                  ) : (
-                                    <span className="flex h-full items-center justify-center px-1 text-[10px]">
-                                      Media
-                                    </span>
-                                  )}
-                                  {video && (
-                                    <span className="absolute inset-0 flex items-center justify-center bg-black/25">
-                                      <Play className="h-4 w-4 fill-white text-white" />
-                                    </span>
-                                  )}
-                                </button>
-                              );
-                            })}
+                            {media.map((item) => (
+                              <FanslyChatMedia
+                                key={item.mediaId}
+                                creatorId={selectedCreatorId}
+                                item={item}
+                                onOpen={openViewer}
+                              />
+                            ))}
                           </div>
                         )}
                         {media.length === 0 && locked.length === 0 && attachments > 0 && (

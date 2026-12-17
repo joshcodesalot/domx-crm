@@ -38,6 +38,7 @@ import TranslationModeSelects from '@/components/TranslationModeSelects';
 import TranslationReviewStrip from '@/components/TranslationReviewStrip';
 import QuickEmojiBar from '@/components/QuickEmojiBar';
 import ToggleSwitch from '@/components/ToggleSwitch';
+import FittedMediaPlayer, { isHlsUrl } from '@/components/FittedMediaPlayer';
 import VaultMediaLightbox from '@/components/VaultMediaLightbox';
 import { WorkspaceDrawer } from '@/components/WorkspaceDrawer';
 import { useSyncedDrawer } from '@/context/ShellContext';
@@ -110,6 +111,9 @@ import { useStaffSync } from '@/context/StaffSyncContext';
 type MaloumMediaPreview = {
   url: string;
   kind: 'picture' | 'video' | 'embed';
+  poster?: string | null;
+  width?: number | null;
+  height?: number | null;
 };
 
 const CHAT_LIST_POLL_MS = 10_000;
@@ -529,6 +533,7 @@ export function previewKindFor(
   url: string,
   type?: string | null
 ): MaloumMediaPreview['kind'] {
+  if (isHlsUrl(url)) return 'video';
   if (isMediaDeliveryEmbed(url)) return 'embed';
   if (isVideoAsset(type)) return 'video';
   return 'picture';
@@ -566,10 +571,97 @@ export function vaultPreviewFromItem(
 ): MaloumMediaPreview | null {
   const url = vaultPreviewUrl(item);
   if (!url) return null;
+  const type = item.media?.type || item.thumbnail?.type;
+  const thumb = item.thumbnail?.url;
   return {
     url,
-    kind: previewKindFor(url, item.media?.type || item.thumbnail?.type),
+    kind: previewKindFor(url, type),
+    poster: isHttpsMediaUrl(thumb) && thumb !== url ? thumb : null,
+    width: item.media?.width ?? item.thumbnail?.width ?? null,
+    height: item.media?.height ?? item.thumbnail?.height ?? null,
   };
+}
+
+function maloumPreviewFromAsset(asset: {
+  thumbUrl?: string;
+  fullUrl?: string;
+  type?: string;
+  width?: number;
+  height?: number;
+}): MaloumMediaPreview | null {
+  const fullSrc =
+    (isHttpsMediaUrl(asset.fullUrl) && asset.fullUrl) ||
+    (isHttpsMediaUrl(asset.thumbUrl) && asset.thumbUrl) ||
+    null;
+  if (!fullSrc) return null;
+  const thumbSrc = isHttpsMediaUrl(asset.thumbUrl) ? asset.thumbUrl : null;
+  return {
+    url: fullSrc,
+    kind: previewKindFor(fullSrc, asset.type),
+    poster: thumbSrc && thumbSrc !== fullSrc ? thumbSrc : null,
+    width: asset.width ?? null,
+    height: asset.height ?? null,
+  };
+}
+
+function MaloumChatMedia({
+  asset,
+  onOpen,
+}: {
+  asset: {
+    uploadId?: string;
+    thumbUrl?: string;
+    fullUrl?: string;
+    type?: string;
+    width?: number;
+    height?: number;
+  };
+  onOpen: (preview: MaloumMediaPreview) => void;
+}) {
+  const preview = maloumPreviewFromAsset(asset);
+  const thumbSrc =
+    (isHttpsMediaUrl(asset.thumbUrl) && asset.thumbUrl) || preview?.poster || null;
+  const video = isVideoAsset(asset.type) || preview?.kind === 'video' || preview?.kind === 'embed';
+  const aspect =
+    asset.width && asset.height ? { aspectRatio: `${asset.width} / ${asset.height}` } : undefined;
+
+  if (preview && video) {
+    return (
+      <FittedMediaPlayer
+        url={preview.url}
+        kind={preview.kind === 'picture' ? 'video' : preview.kind}
+        poster={preview.poster || thumbSrc}
+        width={preview.width}
+        height={preview.height}
+        layout="inline"
+        onExpand={() => onOpen(preview)}
+      />
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        if (preview) onOpen(preview);
+      }}
+      className="relative block max-w-full rounded-xl overflow-hidden"
+    >
+      {thumbSrc || preview?.url ? (
+        <img
+          src={thumbSrc || preview?.url || ''}
+          alt=""
+          style={aspect}
+          className="max-h-72 max-w-full object-contain bg-black/5 dark:bg-black/20"
+          loading="lazy"
+        />
+      ) : (
+        <div className="flex h-32 w-40 items-center justify-center bg-white dark:bg-zinc-900 text-gray-500 dark:text-zinc-500">
+          <ImageIcon className="w-6 h-6" />
+        </div>
+      )}
+    </button>
+  );
 }
 
 export function messageText(msg: MaloumMessage): string {
@@ -2720,50 +2812,13 @@ export function MaloumChatThread({
                     ) : null}
                     {assets.length > 0 && (
                       <div className="flex flex-wrap gap-1 mb-2">
-                        {assets.map((asset, idx) => {
-                          const thumbSrc =
-                            (isHttpsMediaUrl(asset.thumbUrl) && asset.thumbUrl) ||
-                            (isHttpsMediaUrl(asset.fullUrl) && asset.fullUrl) ||
-                            null;
-                          const fullSrc =
-                            (isHttpsMediaUrl(asset.fullUrl) && asset.fullUrl) ||
-                            thumbSrc;
-                          const video = isVideoAsset(asset.type);
-                          return (
-                            <button
-                              key={`${msg._id}-${asset.uploadId || idx}`}
-                              type="button"
-                              onClick={() => {
-                                if (!fullSrc) return;
-                                setPreview({
-                                  url: fullSrc,
-                                  kind: previewKindFor(fullSrc, asset.type),
-                                });
-                              }}
-                              className="w-32 h-32 md:w-40 md:h-40 rounded-xl relative overflow-hidden group"
-                            >
-                              {thumbSrc ? (
-                                <img
-                                  src={thumbSrc}
-                                  alt=""
-                                  className="w-full h-full object-cover bg-black/5 dark:bg-black/20 group-hover:scale-105 transition-transform duration-500"
-                                  loading="lazy"
-                                />
-                              ) : (
-                                <div className="w-full h-full flex items-center justify-center bg-white dark:bg-zinc-900 text-gray-500 dark:text-zinc-500">
-                                  <ImageIcon className="w-6 h-6" />
-                                </div>
-                              )}
-                              {video && (
-                                <span className="absolute inset-0 flex items-center justify-center bg-black/5 dark:bg-black/20 group-hover:bg-black/5 dark:group-hover:bg-black/10 transition-colors">
-                                  <span className="w-10 h-10 rounded-full bg-black/30 dark:bg-black/50 backdrop-blur flex items-center justify-center text-white/90">
-                                    <Play className="w-5 h-5 ml-0.5" />
-                                  </span>
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
+                        {assets.map((asset, idx) => (
+                          <MaloumChatMedia
+                            key={`${msg._id}-${asset.uploadId || idx}`}
+                            asset={asset}
+                            onOpen={setPreview}
+                          />
+                        ))}
                       </div>
                     )}
                     {text && (
@@ -3439,6 +3494,9 @@ export function MaloumChatThread({
         <VaultMediaLightbox
           url={preview.url}
           kind={preview.kind}
+          poster={preview.poster}
+          width={preview.width}
+          height={preview.height}
           onClose={() => setPreview(null)}
           zClassName={vaultOpen ? 'z-[100]' : 'z-[60]'}
         />

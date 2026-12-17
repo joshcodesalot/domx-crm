@@ -36,6 +36,7 @@ import {
 import GermanTimeClock from '@/components/GermanTimeClock';
 import QuickEmojiBar from '@/components/QuickEmojiBar';
 import TranslationReviewStrip from '@/components/TranslationReviewStrip';
+import FittedMediaPlayer from '@/components/FittedMediaPlayer';
 import VaultMediaLightbox from '@/components/VaultMediaLightbox';
 import { useSyncedDrawer } from '@/context/ShellContext';
 import ScriptToolbarButton from '@/components/scripts/ScriptToolbarButton';
@@ -50,7 +51,7 @@ import TelegramSextingSessionModal from '@/components/telegram/TelegramSextingSe
 import TelegramGifPicker from '@/components/telegram/TelegramGifPicker';
 import TelegramStickerPicker from '@/components/telegram/TelegramStickerPicker';
 import { fanCountry } from '@/components/telegram/fanCountry';
-import { RetryingImage, RetryingVideo } from '@/components/telegram/RetryingMedia';
+import { RetryingImage } from '@/components/telegram/RetryingMedia';
 import TelegramVaultModal from '@/components/telegram/TelegramVaultModal';
 import TelegramAudioPlayer, {
   TelegramVoiceTile,
@@ -381,6 +382,35 @@ function TelegramQuotedReply({
   );
 }
 
+const NEAR_VIEWPORT_MARGIN = '200px';
+
+function useNearViewport<T extends HTMLElement>() {
+  const ref = useRef<T | null>(null);
+  const [near, setNear] = useState(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || near) return undefined;
+    if (typeof IntersectionObserver === 'undefined') {
+      setNear(true);
+      return undefined;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setNear(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: NEAR_VIEWPORT_MARGIN }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [near]);
+
+  return { ref, near };
+}
+
 function StickerPreviewFallback({ emoji }: { emoji?: string | null }) {
   if (emoji) {
     return (
@@ -395,6 +425,51 @@ function StickerPreviewFallback({ emoji }: { emoji?: string | null }) {
   return <span className="text-xs opacity-80">Sticker</span>;
 }
 
+function TelegramVideoStickerBubble({
+  creatorId,
+  peerId,
+  msg,
+}: {
+  creatorId: string;
+  peerId: string;
+  msg: TelegramMessage;
+}) {
+  const { ref, near } = useNearViewport<HTMLDivElement>();
+  const fallback = <StickerPreviewFallback emoji={msg.stickerEmoji} />;
+  const thumb = telegramChatMediaUrl(creatorId, peerId, msg.id, 'thumb');
+  return (
+    <div ref={ref}>
+      {near ? (
+        <FittedMediaPlayer
+          url={telegramChatMediaUrl(creatorId, peerId, msg.id, 'full')}
+          kind="video"
+          poster={thumb}
+          layout="inline"
+          loopMuted
+          autoPlay
+          retry
+          className="!min-w-0 !w-[160px] !max-h-[160px] !max-w-[160px] bg-transparent"
+          fallback={
+            <RetryingImage
+              src={thumb}
+              className="block max-w-[160px] max-h-[160px] object-contain"
+              wrapperClassName="relative inline-block max-w-full min-h-[96px] min-w-[96px]"
+              fallback={fallback}
+            />
+          }
+        />
+      ) : (
+        <RetryingImage
+          src={thumb}
+          className="block max-w-[160px] max-h-[160px] object-contain"
+          wrapperClassName="relative inline-block max-w-full min-h-[96px] min-w-[96px]"
+          fallback={fallback}
+        />
+      )}
+    </div>
+  );
+}
+
 function TelegramStickerBubble({
   creatorId,
   peerId,
@@ -405,22 +480,9 @@ function TelegramStickerBubble({
   msg: TelegramMessage;
 }) {
   const fallback = <StickerPreviewFallback emoji={msg.stickerEmoji} />;
-  const thumb = telegramChatMediaUrl(creatorId, peerId, msg.id, 'thumb');
   if (msg.stickerSource === 'video') {
     return (
-      <RetryingVideo
-        src={telegramChatMediaUrl(creatorId, peerId, msg.id, 'full')}
-        poster={thumb}
-        className="block max-w-[160px] max-h-[160px] rounded-lg bg-transparent"
-        fallback={
-          <RetryingImage
-            src={thumb}
-            className="block max-w-[160px] max-h-[160px] object-contain"
-            wrapperClassName="relative inline-block max-w-full min-h-[96px] min-w-[96px]"
-            fallback={fallback}
-          />
-        }
-      />
+      <TelegramVideoStickerBubble creatorId={creatorId} peerId={peerId} msg={msg} />
     );
   }
   return (
@@ -442,20 +504,66 @@ function TelegramGifBubble({
   creatorId,
   peerId,
   msg,
+  onExpand,
 }: {
   creatorId: string;
   peerId: string;
   msg: TelegramMessage;
+  onExpand?: () => void;
 }) {
+  const { ref, near } = useNearViewport<HTMLDivElement>();
+  const thumb = telegramChatMediaUrl(creatorId, peerId, msg.id, 'thumb');
   return (
-    <video
-      className="block max-w-[220px] max-h-[220px] rounded-lg bg-black/10 dark:bg-white/10"
-      src={telegramChatMediaUrl(creatorId, peerId, msg.id, 'full')}
-      poster={telegramChatMediaUrl(creatorId, peerId, msg.id, 'thumb')}
-      muted
-      loop
-      autoPlay
-      playsInline
+    <div ref={ref}>
+      {near ? (
+        <FittedMediaPlayer
+          url={telegramChatMediaUrl(creatorId, peerId, msg.id, 'full')}
+          kind="video"
+          poster={thumb}
+          layout="inline"
+          loopMuted
+          autoPlay
+          retry
+          onExpand={onExpand}
+          className="!min-w-0 !max-h-[220px] !max-w-[220px]"
+        />
+      ) : (
+        <RetryingImage
+          src={thumb}
+          className="block max-h-[220px] max-w-[220px] object-contain"
+          wrapperClassName="relative inline-block max-w-full min-h-[96px] min-w-[96px]"
+          fallback={<span className="text-xs opacity-80">GIF</span>}
+        />
+      )}
+    </div>
+  );
+}
+
+function TelegramInlineVideo({
+  creatorId,
+  peerId,
+  msg,
+  onExpand,
+  autoStart = false,
+}: {
+  creatorId: string;
+  peerId: string;
+  msg: TelegramMessage;
+  onExpand: () => void;
+  autoStart?: boolean;
+}) {
+  const thumb = telegramChatMediaUrl(creatorId, peerId, msg.id, 'thumb');
+  const full = telegramChatMediaUrl(creatorId, peerId, msg.id, 'full');
+  return (
+    <FittedMediaPlayer
+      url={full}
+      kind="video"
+      poster={thumb}
+      fallbackUrl={thumb}
+      layout="inline"
+      autoPlay={autoStart}
+      retry
+      onExpand={onExpand}
     />
   );
 }
@@ -674,7 +782,7 @@ function TelegramChatThumb({ src }: { src: string }) {
           decoding="async"
           onLoad={() => setLoaded(true)}
           onError={() => setFailed(true)}
-          className={`max-h-56 max-w-full object-cover ${loaded ? '' : 'opacity-0'}`}
+          className={`max-h-72 max-w-full object-contain ${loaded ? '' : 'opacity-0'}`}
         />
       ) : (
         <span className="block h-20 w-28 bg-black/10 dark:bg-white/10" />
@@ -2491,25 +2599,34 @@ export function TelegramChatThread({
                         </button>
                       )}
                       {selfDestructOpened && msg.kind === 'video' && (
-                        <button
-                          type="button"
-                          onClick={() => setChatMediaPreview(msg)}
-                          className="mb-2 flex h-24 w-36 items-center justify-center rounded-lg bg-black/30"
-                          aria-label="Play video"
-                        >
-                          <span className="w-10 h-10 rounded-full bg-black/50 flex items-center justify-center">
-                            <Play className="w-5 h-5 ml-0.5 text-white" />
-                          </span>
-                        </button>
+                        <div className="mb-2">
+                          <TelegramInlineVideo
+                            creatorId={creatorId}
+                            peerId={peerId}
+                            msg={msg}
+                            autoStart
+                            onExpand={() => setChatMediaPreview(msg)}
+                          />
+                        </div>
                       )}
                       {messageHasVisualMedia(msg) &&
                         !msg.selfDestruct &&
-                        !selfDestructExpired && (
+                        !selfDestructExpired &&
+                        (msg.kind === 'video' ? (
+                          <div className="mb-2">
+                            <TelegramInlineVideo
+                              creatorId={creatorId}
+                              peerId={peerId}
+                              msg={msg}
+                              onExpand={() => setChatMediaPreview(msg)}
+                            />
+                          </div>
+                        ) : (
                         <button
                           type="button"
                           onClick={() => setChatMediaPreview(msg)}
                           className="mb-2 relative block overflow-hidden rounded-lg"
-                          aria-label={msg.kind === 'video' ? 'Play video' : 'Open image'}
+                          aria-label="Open image"
                         >
                           <TelegramChatThumb
                             src={telegramChatMediaUrl(
@@ -2519,15 +2636,8 @@ export function TelegramChatThread({
                               'thumb'
                             )}
                           />
-                          {msg.kind === 'video' && (
-                            <span className="absolute inset-0 flex items-center justify-center bg-black/25">
-                              <span className="w-10 h-10 rounded-full bg-black/50 backdrop-blur flex items-center justify-center">
-                                <Play className="w-5 h-5 ml-0.5 text-white" />
-                              </span>
-                            </span>
-                          )}
                         </button>
-                      )}
+                      ))}
                       {selfDestructOpened && msg.kind !== 'video' && messageHasVisualMedia(msg) && (
                         <button
                           type="button"
@@ -2570,18 +2680,14 @@ export function TelegramChatThread({
                         </div>
                       )}
                       {messageHasGif(msg) && (
-                        <button
-                          type="button"
-                          onClick={() => setChatMediaPreview(msg)}
-                          className={msgText ? 'mb-2 block' : 'block'}
-                          aria-label="Open GIF"
-                        >
+                        <div className={msgText ? 'mb-2' : undefined}>
                           <TelegramGifBubble
                             creatorId={creatorId}
                             peerId={peerId}
                             msg={msg}
+                            onExpand={() => setChatMediaPreview(msg)}
                           />
-                        </button>
+                        </div>
                       )}
                       {(msgText ||
                         (!messageHasVisualMedia(msg) &&

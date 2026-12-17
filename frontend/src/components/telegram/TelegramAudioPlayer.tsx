@@ -48,9 +48,12 @@ export default function TelegramAudioPlayer({
   variant?: TelegramAudioPlayerVariant;
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const stopRef = useRef<() => void>(() => {});
+  const pendingPlayRef = useRef(false);
   const [playing, setPlaying] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [shouldLoad, setShouldLoad] = useState(false);
   const [current, setCurrent] = useState(0);
   const [total, setTotal] = useState(
     typeof duration === 'number' && duration > 0 ? duration : 0
@@ -58,12 +61,37 @@ export default function TelegramAudioPlayer({
   const [error, setError] = useState(false);
 
   useEffect(() => {
+    pendingPlayRef.current = false;
+    setShouldLoad(false);
     setPlaying(false);
     setLoading(false);
     setCurrent(0);
-    setTotal(typeof duration === 'number' && duration > 0 ? duration : 0);
     setError(false);
+  }, [src]);
+
+  useEffect(() => {
+    setTotal(typeof duration === 'number' && duration > 0 ? duration : 0);
   }, [src, duration]);
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || shouldLoad) return undefined;
+    if (typeof IntersectionObserver === 'undefined') {
+      setShouldLoad(true);
+      return undefined;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setShouldLoad(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '200px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [shouldLoad, src]);
 
   useEffect(() => {
     const stop = () => {
@@ -79,9 +107,42 @@ export default function TelegramAudioPlayer({
     };
   }, [src]);
 
+  useEffect(() => {
+    if (!shouldLoad || !pendingPlayRef.current) return undefined;
+    const el = audioRef.current;
+    if (!el) return undefined;
+    pendingPlayRef.current = false;
+    let cancelled = false;
+    setLoading(true);
+    void el
+      .play()
+      .then(() => {
+        if (!cancelled) setPlaying(true);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setError(true);
+        if (activeStop === stopRef.current) activeStop = null;
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [shouldLoad, src]);
+
   async function togglePlay() {
     const el = audioRef.current;
-    if (!el || error) return;
+    if (error) return;
+    if (!shouldLoad || !el) {
+      if (activeStop && activeStop !== stopRef.current) activeStop();
+      activeStop = stopRef.current;
+      pendingPlayRef.current = true;
+      setLoading(true);
+      setShouldLoad(true);
+      return;
+    }
     if (playing) {
       el.pause();
       setPlaying(false);
@@ -127,23 +188,28 @@ export default function TelegramAudioPlayer({
   const shown = playing || current > 0 ? current : total;
 
   return (
-    <div className={`flex items-center gap-2 min-w-[180px] max-w-[280px] ${tone}`}>
-      <audio
-        ref={audioRef}
-        src={src}
-        preload="metadata"
-        onTimeUpdate={() => setCurrent(audioRef.current?.currentTime || 0)}
-        onLoadedMetadata={() => {
-          const next = audioRef.current?.duration;
-          if (next && Number.isFinite(next) && next > 0) setTotal(next);
-        }}
-        onEnded={() => {
-          setPlaying(false);
-          setCurrent(0);
-          if (activeStop === stopRef.current) activeStop = null;
-        }}
-        onError={() => setError(true)}
-      />
+    <div
+      ref={rootRef}
+      className={`flex items-center gap-2 min-w-[180px] max-w-[280px] ${tone}`}
+    >
+      {shouldLoad ? (
+        <audio
+          ref={audioRef}
+          src={src}
+          preload="metadata"
+          onTimeUpdate={() => setCurrent(audioRef.current?.currentTime || 0)}
+          onLoadedMetadata={() => {
+            const next = audioRef.current?.duration;
+            if (next && Number.isFinite(next) && next > 0) setTotal(next);
+          }}
+          onEnded={() => {
+            setPlaying(false);
+            setCurrent(0);
+            if (activeStop === stopRef.current) activeStop = null;
+          }}
+          onError={() => setError(true)}
+        />
+      ) : null}
       <button
         type="button"
         onClick={() => void togglePlay()}

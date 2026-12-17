@@ -1080,7 +1080,7 @@ router.get(
       if (etag) res.setHeader('ETag', etag);
       res.setHeader(
         'Cache-Control',
-        streamMedia ? 'private, no-store' : 'private, max-age=86400, stale-while-revalidate=604800'
+        streamMedia ? 'private, max-age=3600' : 'private, max-age=86400, stale-while-revalidate=604800'
       );
       if (!streamMedia) res.setHeader('X-DomX-Media-Cache', 'MISS');
       res.status(upstream.status);
