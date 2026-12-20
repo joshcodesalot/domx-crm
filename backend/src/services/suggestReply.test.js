@@ -5,6 +5,7 @@ const path = require('node:path');
 const {
   MAX_MESSAGES,
   SUGGEST_SYSTEM_PROMPT,
+  looksGerman,
   normalizeMessages,
   parseSuggestions,
   buildSuggestInput,
@@ -89,6 +90,20 @@ describe('suggest reply parsing', () => {
   });
 });
 
+describe('suggest reply language', () => {
+  it('treats umlauts and common German words as German', () => {
+    assert.equal(looksGerman('na, alles gut?', 'maloum'), true);
+    assert.equal(looksGerman('willst du mehr sehen?', 'telegram'), true);
+    assert.equal(looksGerman('schön, dass du da bist', 'fansly'), true);
+  });
+
+  it('treats English drafts as English, including on Fansly', () => {
+    assert.equal(looksGerman('hey, how are you?', 'fansly'), false);
+    assert.equal(looksGerman('want to see more?', 'maloum'), false);
+    assert.equal(looksGerman('hey babe', 'fansly'), false);
+  });
+});
+
 describe('suggest reply generation', () => {
   it('returns two labeled drafts from the model output', async () => {
     const result = await suggestReply({
@@ -100,6 +115,77 @@ describe('suggest reply generation', () => {
       complete: async () => ({
         outputText: '{"rapport":"na, alles gut?","upsell":"willst du mehr sehen?"}',
       }),
+      translate: async () => '',
+    });
+
+    assert.deepEqual(result.suggestions, [
+      { id: 'rapport', label: 'Rapport', text: 'na, alles gut?' },
+      { id: 'upsell', label: 'Upsell', text: 'willst du mehr sehen?' },
+    ]);
+  });
+
+  it('adds Google English glosses to German drafts', async () => {
+    const translated = [];
+    const result = await suggestReply({
+      messages: [{ role: 'user', content: 'hey' }],
+      platform: 'telegram',
+      complete: async () => ({
+        outputText: '{"rapport":"na, alles gut?","upsell":"willst du mehr sehen?"}',
+      }),
+      translate: async (text) => {
+        translated.push(text);
+        return text === 'na, alles gut?' ? 'hey, all good?' : 'want to see more?';
+      },
+    });
+
+    assert.deepEqual(translated.sort(), ['na, alles gut?', 'willst du mehr sehen?']);
+    assert.deepEqual(result.suggestions, [
+      {
+        id: 'rapport',
+        label: 'Rapport',
+        text: 'na, alles gut?',
+        translation: 'hey, all good?',
+      },
+      {
+        id: 'upsell',
+        label: 'Upsell',
+        text: 'willst du mehr sehen?',
+        translation: 'want to see more?',
+      },
+    ]);
+  });
+
+  it('skips translation for English drafts', async () => {
+    let called = false;
+    const result = await suggestReply({
+      messages: [{ role: 'user', content: 'hey' }],
+      platform: 'fansly',
+      complete: async () => ({
+        outputText: '{"rapport":"hey, how are you?","upsell":"want to see more?"}',
+      }),
+      translate: async () => {
+        called = true;
+        return 'should not run';
+      },
+    });
+
+    assert.equal(called, false);
+    assert.deepEqual(result.suggestions, [
+      { id: 'rapport', label: 'Rapport', text: 'hey, how are you?' },
+      { id: 'upsell', label: 'Upsell', text: 'want to see more?' },
+    ]);
+  });
+
+  it('still returns drafts when English translation fails', async () => {
+    const result = await suggestReply({
+      messages: [{ role: 'user', content: 'hey' }],
+      platform: 'maloum',
+      complete: async () => ({
+        outputText: '{"rapport":"na, alles gut?","upsell":"willst du mehr sehen?"}',
+      }),
+      translate: async () => {
+        throw new Error('GOOGLE_TRANSLATE_API_KEY is not set');
+      },
     });
 
     assert.deepEqual(result.suggestions, [

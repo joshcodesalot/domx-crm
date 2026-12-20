@@ -6681,6 +6681,7 @@ export interface SuggestReplyOption {
   id: SuggestReplyId;
   label: string;
   text: string;
+  translation?: string;
 }
 
 export async function suggestReply(payload: {

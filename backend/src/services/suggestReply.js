@@ -3,6 +3,11 @@ const { createResponse } = require('./openRouterClient');
 const MAX_MESSAGES = 20;
 const VALID_ROLES = new Set(['user', 'assistant']);
 const VALID_PLATFORMS = new Set(['maloum', 'fansly', 'telegram']);
+const GERMAN_CHAR_RE = /[äöüßÄÖÜ]/;
+const GERMAN_WORD_RE =
+  /^(?:ich|bin|bist|gerade|grad|du|dir|dich|und|nicht|das|ist|wie|was|mal|schon|eine|einen|einem|einer|der|die|den|dem|des|ein|auch|noch|nur|aber|oder|wenn|dann|hier|jetzt|heute|bitte|danke|hallo|na|alles|gut|mehr|sehen|willst|will|hab|hast|habe|kann|kannst|mir|mich|wir|ihr|euch|dein|deine|kein|keine|doch|halt|eben|ach|so|ja|nein|warum|denn)$/u;
+const ENGLISH_WORD_RE =
+  /^(?:the|you|what|your|are|doing|hey|hi|hello|how|this|that|with|have|want|just|and|not|for|can|will|would|about|from|they|them|their|please|thanks|babe|baby)$/u;
 
 const SUGGEST_SYSTEM_PROMPT = `
 You draft two private chat replies for a confident, feminine adult creator.
@@ -132,6 +137,42 @@ function parseSuggestions(outputText) {
   return { rapport, upsell };
 }
 
+function looksGerman(text, platform) {
+  const source = String(text || '').trim();
+  if (!source) return false;
+  if (GERMAN_CHAR_RE.test(source)) return true;
+
+  const words = source.toLowerCase().match(/\p{L}+/gu) || [];
+  let german = 0;
+  let english = 0;
+  for (const word of words) {
+    if (GERMAN_WORD_RE.test(word)) german += 1;
+    if (ENGLISH_WORD_RE.test(word)) english += 1;
+  }
+  if (german > english) return true;
+  if (english > german) return false;
+
+  const resolved = cleanPlatform(platform);
+  return resolved === 'maloum' || resolved === 'telegram';
+}
+
+function defaultTranslate(text) {
+  const { translateDeToEn } = require('./googleTranslate');
+  return translateDeToEn(text);
+}
+
+async function attachEnglishGloss(suggestion, platform, translate) {
+  if (!looksGerman(suggestion.text, platform)) return suggestion;
+  try {
+    const english = String((await translate(suggestion.text)) ?? '').trim();
+    if (!english || english === suggestion.text.trim()) return suggestion;
+    return { ...suggestion, translation: english };
+  } catch (error) {
+    console.error('Suggest reply English gloss failed:', error);
+    return suggestion;
+  }
+}
+
 function buildSuggestInput({ messages, fanNotes, fanNickname, platform }) {
   const normalized = normalizeMessages(messages);
   const resolvedPlatform = cleanPlatform(platform);
@@ -176,6 +217,7 @@ async function suggestReply({
   fanNickname,
   platform,
   complete = createResponse,
+  translate = defaultTranslate,
 } = {}) {
   const normalized = normalizeMessages(messages);
   if (normalized.length === 0) {
@@ -192,19 +234,24 @@ async function suggestReply({
   });
 
   const { rapport, upsell } = parseSuggestions(response?.outputText);
-
-  return {
-    suggestions: [
+  const resolvedPlatform = cleanPlatform(platform);
+  const suggestions = await Promise.all(
+    [
       { id: 'rapport', label: 'Rapport', text: rapport },
       { id: 'upsell', label: 'Upsell', text: upsell },
-    ],
-  };
+    ].map((suggestion) =>
+      attachEnglishGloss(suggestion, resolvedPlatform, translate)
+    )
+  );
+
+  return { suggestions };
 }
 
 module.exports = {
   MAX_MESSAGES,
   SUGGEST_SYSTEM_PROMPT,
   cleanPlatform,
+  looksGerman,
   normalizeMessages,
   parseSuggestions,
   buildSuggestInput,

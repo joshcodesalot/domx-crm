@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2, Sparkles } from 'lucide-react';
+import { Languages, Loader2, Sparkles } from 'lucide-react';
 import {
   suggestReply,
   type SuggestReplyOption,
@@ -163,6 +163,14 @@ export default function SuggestReplyToolbarButton({
                   <p className="text-sm text-gray-900 dark:text-zinc-100 leading-relaxed">
                     {option.text}
                   </p>
+                  {option.translation && (
+                    <p className="mt-1.5 pt-1.5 border-t border-gray-200 dark:border-zinc-700 text-[11px] italic text-gray-500 dark:text-zinc-400 flex items-start gap-1.5">
+                      <Languages className="w-3 h-3 shrink-0 mt-0.5" />
+                      <span className="whitespace-pre-wrap break-words">
+                        {option.translation}
+                      </span>
+                    </p>
+                  )}
                 </button>
               ))}
           </div>
