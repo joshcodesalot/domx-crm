@@ -6675,6 +6675,40 @@ export async function translateToGerman(
   return result.translatedText;
 }
 
+export type SuggestReplyId = 'rapport' | 'upsell';
+
+export interface SuggestReplyOption {
+  id: SuggestReplyId;
+  label: string;
+  text: string;
+}
+
+export async function suggestReply(payload: {
+  creatorId: string;
+  platform: 'maloum' | 'fansly' | 'telegram';
+  messages: TranslateHistoryItem[];
+  fanNotes?: string;
+  fanNickname?: string;
+}): Promise<{ suggestions: SuggestReplyOption[] }> {
+  const result = await request<{ suggestions: SuggestReplyOption[] }>(
+    '/api/suggest-reply',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        creatorId: payload.creatorId,
+        platform: payload.platform,
+        messages: payload.messages,
+        fanNotes: payload.fanNotes || '',
+        fanNickname: payload.fanNickname || '',
+      }),
+    }
+  );
+  if (!Array.isArray(result.suggestions) || result.suggestions.length < 2) {
+    throw new Error('Suggest reply returned incomplete suggestions');
+  }
+  return result;
+}
+
 export interface TranslatorSettings {
   defaultMode: 'strict' | 'contextual' | 'protected';
   defaultContextWindow: number;

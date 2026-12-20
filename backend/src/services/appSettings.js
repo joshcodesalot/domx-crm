@@ -58,7 +58,7 @@ const TRANSLATOR_SETTINGS_KEY = 'translator.settings';
 const TRANSLATOR_DEFAULTS = {
   defaultMode: 'contextual',
   defaultContextWindow: 20,
-  temperature: 0.3,
+  temperature: 0.1,
   model: '',
   retentionDays: 180,
   promptUsdPerMillion: 0,

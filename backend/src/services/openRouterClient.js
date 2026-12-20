@@ -31,13 +31,14 @@ function readOutputText(content) {
     .join('');
 }
 
-async function createResponse({ input, model, temperature, timeoutMs } = {}) {
+async function createResponse({ input, model, temperature, top_p, timeoutMs } = {}) {
   const resolvedModel = model || process.env.OPENROUTER_MODEL || DEFAULT_OPENROUTER_MODEL;
   const request = {
     model: resolvedModel,
     messages: input,
   };
   if (typeof temperature === 'number') request.temperature = temperature;
+  if (typeof top_p === 'number') request.top_p = top_p;
   const options = {};
   if (timeoutMs) {
     options.timeout = timeoutMs;

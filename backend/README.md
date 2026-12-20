@@ -45,7 +45,12 @@ Translates a message into natural German using OpenRouter (`cognitivecomputation
 | Field | Required | Description |
 | --- | --- | --- |
 | `text` | Yes | The current message to translate. |
-| `history` | No | Up to the last 15 prior chat messages for conversation context. Invalid entries are ignored. |
+| `history` | No | Prior chat messages for conversation context. The translator uses a configurable window (8, 12, 20, 30, or 50) and defaults to 20. Invalid entries are ignored. |
+| `platform` | No | Source platform. Fansly skips German translation. |
+| `mode` | No | `strict`, `contextual`, or `protected`. Defaults to the translator setting. |
+| `contextWindow` | No | History window override. |
+| `creatorId` | No | Creator used for profile, terminology, and access checks. |
+| `fanId` | No | Fan used for optional background context. |
 
 ### History message shape
 
@@ -54,13 +59,20 @@ Each history item must include:
 - `role`: `"user"` or `"assistant"`
 - `content`: non-empty string
 
-The server keeps only the last 15 valid history messages, in chronological order, and includes them as read-only context in the translation prompt (not as chat turns, so the model translates instead of replying).
+The server keeps only the configured history window, in chronological order, and includes those messages as labeled `FAN` / `CREATOR` context plus a delimited `PROPOSED` line (not as chat turns, so the model translates instead of replying). Prompt version `2026-12-19.v4` follows the V4 translator rules: preserve the proposed meaning unless explicit context shows a contradiction, keep informal `du`, and return JSON internally so review metadata can be stored. Chat still sends only the German `translation` field.
 
 ### Response
 
 ```json
 {
-  "translatedText": "Translated German message"
+  "translatedText": "Translated German message",
+  "eventId": "uuid-or-null",
+  "meta": {
+    "classification": "CORRECT",
+    "riskLevel": "LOW",
+    "requiresReview": false,
+    "promptVersion": "2026-12-19.v4"
+  }
 }
 ```
 
@@ -79,4 +91,4 @@ POST /api/translate-to-german
 
 If `history` is omitted, the endpoint behaves the same as before and translates only the provided `text`.
 
-The Electron chat UI (`frontend/electron/maloumChatUi.js`) automatically collects the last 15 visible Maloum messages before send, maps fan messages to `user` and creator messages to `assistant`, and uses the original German bubble text (not the English translation overlay).
+The chat UIs collect the selected history window before send, map fan messages to `user` and creator messages to `assistant`, and use the original German bubble text (not the English translation overlay).

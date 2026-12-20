@@ -9,11 +9,19 @@ const { parseModelPayload } = require('./schema');
 const { buildRisk } = require('./risk');
 const { canReadTranslationEvent, canSubmitTranslationFeedback } = require('./access');
 const { runTranslation } = require('./pipeline');
-const { CLASSIFICATIONS } = require('./constants');
+const { CLASSIFICATIONS, PROMPT_VERSION, DEFAULT_TOP_P } = require('./constants');
 const { normalizeHistory } = require('../germanTranslator');
+const { V4_SYSTEM_PROMPT } = require('./v4Prompt');
+const { applyPromptOverrides, buildUserPayload } = require('./prompt');
 
 const fixtures = JSON.parse(
   fs.readFileSync(path.join(__dirname, 'fixtures', 'regression.json'), 'utf8')
+);
+const idiomFixtures = JSON.parse(
+  fs.readFileSync(path.join(__dirname, 'fixtures', 'idioms.json'), 'utf8')
+);
+const contextFixtures = JSON.parse(
+  fs.readFileSync(path.join(__dirname, 'fixtures', 'context.json'), 'utf8')
 );
 
 function validPayload(translation, extra = {}) {
@@ -194,8 +202,69 @@ describe('history window', () => {
   });
 });
 
+describe('v4 prompt and payload', () => {
+  it('uses the V4 translator role and conservative decision logic', () => {
+    assert.match(V4_SYSTEM_PROMPT, /translator and message editor, not an autonomous chatbot/);
+    assert.match(V4_SYSTEM_PROMPT, /preserve the proposed meaning and its ambiguity rather than guessing/);
+    assert.match(V4_SYSTEM_PROMPT, /Do not invent a new topic, question, offer or emotional reaction/);
+    assert.doesNotMatch(V4_SYSTEM_PROMPT, /MAJOR MISUNDERSTANDING/);
+    assert.doesNotMatch(V4_SYSTEM_PROMPT, /ask a short and natural clarifying question instead of inventing/);
+    assert.equal(PROMPT_VERSION, '2026-12-19.v4');
+  });
+
+  it('keeps a representative example subset and not the full idiom glossary', () => {
+    const runtime = applyPromptOverrides(V4_SYSTEM_PROMPT, { mode: 'contextual', contextWindow: 20 });
+    assert.match(runtime, /I see\. \(acknowledgment\)/);
+    assert.match(runtime, /Tell me more about it/);
+    assert.match(runtime, /erzähl mir mehr davon/);
+    assert.match(runtime, /Return one JSON object and nothing else/);
+    assert.doesNotMatch(runtime, /Let's not jump to conclusions/);
+    assert.doesNotMatch(runtime, /You're pushing your luck/);
+    assert.doesNotMatch(runtime, /If the fan's meaning is ambiguous, ask a short clarifying question/);
+    assert.match(runtime, /MODE contextual/);
+    assert.match(runtime, /at most 20 messages/);
+  });
+
+  it('labels conversation history as FAN, CREATOR, and PROPOSED', () => {
+    const payload = buildUserPayload({
+      history: [
+        ['fan', 'Ich muss morgen früh arbeiten.'],
+        ['creator', 'schade'],
+      ],
+      proposed: 'I see.',
+      mode: 'contextual',
+    });
+    assert.match(payload, /^CONVERSATION\nFAN: Ich muss morgen früh arbeiten\.\nCREATOR: schade\n\nPROPOSED:\nI see\./);
+    assert.match(payload, /PROPOSED is the only message to translate/);
+    assert.doesNotMatch(payload, /history entries are \[role, text\]/);
+  });
+});
+
+describe('v4 evaluation fixtures', () => {
+  it('stores all 118 idiom pairs from the V4 reference', () => {
+    assert.equal(idiomFixtures.length, 118);
+    assert.equal(idiomFixtures[0].proposed, 'I see.');
+    assert.equal(idiomFixtures[117].proposed, "Let's not jump to conclusions.");
+    for (const fixture of idiomFixtures) {
+      assert.ok(fixture.proposed);
+      assert.ok(fixture.natural);
+    }
+  });
+
+  it('stores all 40 context-sensitive examples from the V4 reference', () => {
+    assert.equal(contextFixtures.length, 40);
+    assert.equal(contextFixtures[0].expected, 'ach so');
+    assert.equal(contextFixtures[38].expected, 'erzähl mir mehr davon');
+    assert.equal(contextFixtures[39].expected, 'wie meinst du das?');
+    for (const fixture of contextFixtures) {
+      assert.ok(fixture.proposed);
+      assert.ok(fixture.expected);
+    }
+  });
+});
+
 describe('translation pipeline', () => {
-  const basePrompt = 'Read up to 8 previous messages in chronological order.\n\n12. OUTPUT REQUIREMENTS\nOutput ONLY the final German message.';
+  const basePrompt = '13. OUTPUT REQUIREMENTS\nThe translation value is the final German message, ready to send.';
 
   it('retries malformed JSON once and then accepts the object', async () => {
     let calls = 0;
@@ -208,11 +277,13 @@ describe('translation pipeline', () => {
       profile: null,
       terms: [],
       fanContext: {},
-      temperature: 0.3,
+      temperature: 0.1,
       timeoutMs: 1000,
       model: 'test',
-      complete: async () => {
+      complete: async (args) => {
         calls += 1;
+        assert.equal(args.temperature, 0.1);
+        assert.equal(args.top_p, DEFAULT_TOP_P);
         if (calls === 1) return { outputText: 'not json', usage: { prompt_tokens: 3, completion_tokens: 1 } };
         return { outputText: validPayload('bist du da?'), usage: { prompt_tokens: 4, completion_tokens: 2 } };
       },

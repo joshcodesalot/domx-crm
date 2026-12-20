@@ -40,6 +40,7 @@ import FittedMediaPlayer from '@/components/FittedMediaPlayer';
 import VaultMediaLightbox from '@/components/VaultMediaLightbox';
 import { useSyncedDrawer } from '@/context/ShellContext';
 import ScriptToolbarButton from '@/components/scripts/ScriptToolbarButton';
+import SuggestReplyToolbarButton from '@/components/suggest/SuggestReplyToolbarButton';
 import TelegramFanPanel from '@/components/telegram/TelegramFanPanel';
 import TelegramReactionPicker, {
   applyOptimisticReactions,
@@ -1108,6 +1109,7 @@ export function TelegramChatThread({
     };
   }, [creatorId]);
   const [draft, setDraft] = useState('');
+  const [skipOutgoingTranslate, setSkipOutgoingTranslate] = useState(false);
   const [sending, setSending] = useState(false);
   const [translatingOutgoing, setTranslatingOutgoing] = useState(false);
   const [translationReview, setTranslationReview] = useState<TranslationReviewState | null>(null);
@@ -1734,7 +1736,7 @@ export function TelegramChatThread({
       if (approvedGermanRef.current) {
         messageToSend = approvedGermanRef.current;
         approvedGermanRef.current = null;
-      } else if (text && autoTranslateOutgoing) {
+      } else if (text && autoTranslateOutgoing && !skipOutgoingTranslate) {
         setTranslatingOutgoing(true);
         try {
           const history: TranslateHistoryItem[] = messages
@@ -1787,6 +1789,7 @@ export function TelegramChatThread({
         }
       );
       setDraft('');
+      setSkipOutgoingTranslate(false);
       setVaultItems([]);
       setReplyTarget(null);
       const sentMessages = (result.messages || (result.message ? [result.message] : []))
@@ -2064,11 +2067,28 @@ export function TelegramChatThread({
   const applyScriptToComposer = useCallback(
     (script: CreatorScript) => {
       setDraft(script.messageText || '');
+      setSkipOutgoingTranslate(false);
       setVaultItems((script.media || []).map(scriptMediaToTelegramVaultItem));
       setAppliedScriptId(script.id);
     },
     []
   );
+
+  const getSuggestMessages = useCallback((): TranslateHistoryItem[] => {
+    return messages
+      .filter((m) => typeof m.text === 'string' && m.text.trim())
+      .slice(-20)
+      .map((m) => ({
+        role: m.isOutgoing ? 'assistant' : 'user',
+        content: m.text.trim(),
+      }));
+  }, [messages]);
+
+  const applySuggestedReply = useCallback((text: string) => {
+    setDraft(text);
+    setSkipOutgoingTranslate(true);
+    setAppliedScriptId(null);
+  }, []);
 
   const openVault = useCallback(() => {
     setVaultPickMode('composer');
@@ -2876,6 +2896,11 @@ export function TelegramChatThread({
             Translating to German…
           </p>
         )}
+        {skipOutgoingTranslate && !translatingOutgoing && (
+          <p className="text-xs text-domx-600 dark:text-domx-400 mb-2">
+            Suggested reply — won’t re-translate
+          </p>
+        )}
 
         {!canPost && (
           <p className="text-xs text-gray-500 dark:text-zinc-500 mb-2">
@@ -2888,6 +2913,15 @@ export function TelegramChatThread({
           onInsert={(emoji) => setDraft((d) => d + emoji)}
           trailing={
             <div className="flex items-center gap-0.5">
+              <SuggestReplyToolbarButton
+                creatorId={creatorId}
+                platform="telegram"
+                disabled={sending || translatingOutgoing || !canPost || messages.length === 0}
+                getMessages={getSuggestMessages}
+                getFanNotes={() => (typeof fan?.notes === 'string' ? fan.notes : '')}
+                fanNickname={fan?.nickname || null}
+                onApply={applySuggestedReply}
+              />
               <ScriptToolbarButton
                 creatorId={creatorId}
                 platform="telegram"
@@ -2937,6 +2971,7 @@ export function TelegramChatThread({
               const next = e.target.value;
               setDraft(next);
               if (!next.trim()) {
+                setSkipOutgoingTranslate(false);
                 cancelTelegramTyping();
               } else {
                 pingTelegramTyping();
@@ -2952,6 +2987,8 @@ export function TelegramChatThread({
             placeholder={
               !canPost
                 ? 'Only channel admins can post'
+                : skipOutgoingTranslate
+                ? 'Edit suggested reply… (won’t re-translate)'
                 : autoTranslateOutgoing
                 ? 'Type a message… (Auto-translates to German)'
                 : 'Type a message…'

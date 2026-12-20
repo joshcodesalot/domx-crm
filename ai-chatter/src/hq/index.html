@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI chatter HQ</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #101114;
+      --panel: #181b21;
+      --line: #2c313a;
+      --text: #ece8e1;
+      --muted: #9a948a;
+      --ok: #8fbf7f;
+      --warn: #e2b15a;
+      --bad: #e07a6a;
+      --fan: #243044;
+      --reply: #2a241c;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.45 "Segoe UI", sans-serif;
+    }
+    header, main { padding: 16px 20px; }
+    header { flex: 0 0 auto; }
+    header {
+      display: flex;
+      gap: 16px;
+      align-items: end;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--line);
+    }
+    h1 { margin: 0; font-size: 18px; font-weight: 600; }
+    p { margin: 4px 0 0; color: var(--muted); }
+    form { display: flex; gap: 8px; align-items: center; }
+    input {
+      width: 280px;
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+    button, .conversation {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+    button { cursor: pointer; }
+    .stats { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    .stat {
+      min-width: 92px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+    .stat b { display: block; font-size: 18px; }
+    .stat span, .meta { color: var(--muted); }
+    .error { color: var(--bad); margin-top: 8px; }
+    main { display: grid; grid-template-columns: 240px minmax(280px, 380px) 1fr; gap: 16px; flex: 1; min-height: 0; overflow: hidden; }
+    .rail { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+    #new-conversation { width: 100%; flex: 0 0 auto; }
+    #new-conversation:disabled { opacity: 0.45; cursor: default; }
+    .list, .trace { display: flex; flex-direction: column; gap: 8px; overflow: auto; min-height: 0; }
+    .rail .list { flex: 1; }
+    .chat {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .chat-head { flex: 0 0 auto; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+    .chat-head strong, .chat-head .meta { display: block; }
+    .chat-log { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .msg { display: flex; }
+    .msg.in { justify-content: flex-start; }
+    .msg.out { justify-content: flex-end; }
+    .msg .bubble { max-width: 80%; }
+    .msg.in .bubble { background: var(--fan); }
+    .msg.out .bubble { background: #3a2f24; }
+    .msg .time { display: block; margin-top: 4px; font-size: 11px; color: var(--muted); }
+    .msg.waiting { opacity: 0.7; }
+    #chat-form { flex: 0 0 auto; padding: 10px; border-top: 1px solid var(--line); }
+    #chat-text { flex: 1; width: auto; }
+    .conversation { text-align: left; cursor: pointer; }
+    .conversation.selected { border-color: var(--warn); }
+    .conversation strong, .bubble strong { display: block; }
+    .trace {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 12px;
+    }
+    .card { border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+    pre.debug {
+      white-space: pre-wrap;
+      overflow: auto;
+      max-height: 280px;
+      margin: 6px 0 0;
+      padding: 8px;
+      border-radius: 6px;
+      background: #101114;
+    }
+    summary { display: flex; align-items: center; gap: 8px; }
+    summary span { flex: 1; }
+    button.copy { margin-left: auto; padding: 2px 8px; font-size: 12px; }
+    .bubble, .event {
+      border-radius: 8px;
+      padding: 8px 10px;
+      white-space: pre-wrap;
+    }
+    .fan { background: var(--fan); }
+    .draft, .creator_sent { background: var(--reply); }
+    .ok { color: var(--ok); }
+    .running { color: var(--warn); }
+    .failed, .blocked, .configuration_error { color: var(--bad); }
+    @media (max-width: 800px) {
+      header, main { display: block; }
+      input { width: 100%; }
+      form { margin-top: 12px; }
+      main { display: block; overflow: auto; }
+      .rail, .list, .trace, .chat { max-height: 70vh; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>AI chatter HQ</h1>
+      <p>Newest first. Each stage shows the prompt that was sent and the raw model reply.</p>
+      <div class="stats" id="stats"></div>
+      <div class="error" id="status"></div>
+    </div>
+    <form id="token-form">
+      <input id="token" type="password" placeholder="Service token" autocomplete="off">
+      <button type="submit">Save</button>
+    </form>
+  </header>
+  <main>
+    <section class="rail">
+      <button id="new-conversation" type="button" disabled>New conversation</button>
+      <div class="list" id="conversations"></div>
+    </section>
+    <section class="chat">
+      <div class="chat-head" id="chat-head"><span class="meta">Select a conversation</span></div>
+      <div class="chat-log" id="chat-log"></div>
+      <form id="chat-form">
+        <input id="chat-text" type="text" placeholder="Message" autocomplete="off" disabled>
+        <button id="chat-send" type="submit" disabled>Send</button>
+      </form>
+    </section>
+    <section class="trace" id="trace"></section>
+  </main>
+  <script>
+    const tokenKey = 'ai-chatter-token';
+    const selectedKey = 'ai-chatter-hq-conversation';
+    const tokenInput = document.querySelector('#token');
+    const statusNode = document.querySelector('#status');
+    const statsNode = document.querySelector('#stats');
+    const listNode = document.querySelector('#conversations');
+    const traceNode = document.querySelector('#trace');
+    const chatHead = document.querySelector('#chat-head');
+    const chatLog = document.querySelector('#chat-log');
+    const chatText = document.querySelector('#chat-text');
+    const chatSend = document.querySelector('#chat-send');
+    const newConversationButton = document.querySelector('#new-conversation');
+    let jumpChat = false;
+    let shownConversation = '';
+    let pendingConversation = null;
+    const openDetails = new Set();
+    tokenInput.value = sessionStorage.getItem(tokenKey) || '';
+
+    function esc(value) {
+      return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+      })[char]);
+    }
+
+    function when(value) {
+      if (!value) return '';
+      const date = new Date(value);
+      return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString();
+    }
+
+    document.querySelector('#token-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      sessionStorage.setItem(tokenKey, tokenInput.value.trim());
+      refresh();
+    });
+
+    function accountSource(feed) {
+      const selected = sessionStorage.getItem(selectedKey);
+      return (feed?.conversations || []).find((item) => item.id === selected)
+        || feed?.conversations?.[0]
+        || null;
+    }
+
+    listNode.addEventListener('click', (event) => {
+      const button = event.target.closest('.conversation');
+      if (!button) return;
+      pendingConversation = null;
+      sessionStorage.setItem(selectedKey, button.dataset.id);
+      jumpChat = true;
+      render(lastFeed);
+    });
+
+    newConversationButton.addEventListener('click', () => {
+      const source = accountSource(lastFeed);
+      if (!source) return;
+      pendingConversation = {
+        tenant_id: source.tenant_id,
+        platform: source.platform,
+        creator_account_id: source.creator_account_id,
+        fan_id: `fan_${crypto.randomUUID()}`,
+        profile_key: source.profile_key,
+      };
+      sessionStorage.removeItem(selectedKey);
+      jumpChat = true;
+      render(lastFeed);
+    });
+
+    let lastFeed = null;
+
+    traceNode.addEventListener('toggle', (event) => {
+      const details = event.target;
+      if (!details.dataset || !details.dataset.id) return;
+      if (details.open) openDetails.add(details.dataset.id);
+      else openDetails.delete(details.dataset.id);
+    }, true);
+
+    function detailBlock(id, summary, body, copy) {
+      if (!body) return '';
+      const open = openDetails.has(id) ? ' open' : '';
+      const button = copy ? '<button type="button" class="copy">Copy</button>' : '';
+      return `<details data-id="${esc(id)}"${open}><summary><span>${esc(summary)}</span>${button}</summary><pre class="debug">${esc(body)}</pre></details>`;
+    }
+
+    traceNode.addEventListener('click', async (event) => {
+      const button = event.target.closest('button.copy');
+      if (!button) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const text = button.closest('details')?.querySelector('pre')?.textContent || '';
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        const area = document.createElement('textarea');
+        area.value = text;
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand('copy');
+        area.remove();
+      }
+      button.textContent = 'Copied';
+      setTimeout(() => { button.textContent = 'Copy'; }, 1200);
+    });
+
+    function promptText(messages) {
+      if (!Array.isArray(messages) || !messages.length) return '';
+      return messages.map((message) => `${message.role}\n${message.content}`).join('\n\n');
+    }
+
+    function jsonText(value) {
+      if (value === null || value === undefined || value === '') return '';
+      if (typeof value === 'string') return value;
+      return JSON.stringify(value, null, 2);
+    }
+
+    function render(feed) {
+      lastFeed = feed;
+      const listScroll = listNode.scrollTop;
+      const traceScroll = traceNode.scrollTop;
+      const queue = feed.queue || {};
+      statsNode.innerHTML = ['created', 'active', 'retry', 'failed'].map((name) =>
+        `<div class="stat"><b>${esc(queue[name] || 0)}</b><span>${name}</span></div>`
+      ).join('');
+      statusNode.textContent = queue.last_error || '';
+      if (pendingConversation) {
+        const created = (feed.conversations || []).find((item) =>
+          item.fan_id === pendingConversation.fan_id
+          && item.platform === pendingConversation.platform
+          && item.creator_account_id === pendingConversation.creator_account_id);
+        if (created) {
+          sessionStorage.setItem(selectedKey, created.id);
+          pendingConversation = null;
+        }
+      }
+      const selected = pendingConversation
+        ? ''
+        : (sessionStorage.getItem(selectedKey) || feed.conversations[0]?.id || '');
+      if (!pendingConversation && !sessionStorage.getItem(selectedKey) && selected) sessionStorage.setItem(selectedKey, selected);
+      listNode.innerHTML = feed.conversations.map((conversation) => `
+        <button class="conversation${conversation.id === selected ? ' selected' : ''}" data-id="${esc(conversation.id)}" type="button">
+          <strong>${esc(conversation.platform)} · ${esc(conversation.fan_id)}</strong>
+          <span class="meta">${esc(conversation.phase)} · v${esc(conversation.version)} · ${esc(conversation.profile_key)}</span>
+        </button>
+      `).join('') || '<p class="meta">No conversations yet.</p>';
+      const cards = [
+        ...(feed.messages || []).filter((message) => message.conversation_id === selected).map((message) => ({
+          at: message.created_at,
+          className: message.kind,
+          title: `${message.kind} ${message.delivery_status}`,
+          html: `<div>${esc(message.text)}</div>`,
+        })),
+        ...(feed.stages || []).filter((stage) => stage.conversation_id === selected).map((stage) => {
+          const meta = [stage.model, stage.error_code, stage.error_detail, stage.latency_ms ? `${stage.latency_ms} ms` : '', stage.prompt_tokens != null ? `${stage.prompt_tokens} prompt tokens` : '']
+            .filter(Boolean).join(' · ');
+          return {
+            at: stage.created_at,
+            className: stage.status,
+            title: `stage ${stage.stage} ${stage.status}`,
+            html: `<div class="meta">${esc(meta)}</div>${detailBlock(`${stage.id}-prompt`, 'Prompt sent', promptText(stage.request_messages), true)}${detailBlock(`${stage.id}-reply`, 'Model reply', stage.response_text || '', true)}`,
+          };
+        }),
+        ...(feed.actions || []).filter((action) => action.conversation_id === selected).map((action) => ({
+          at: action.created_at,
+          className: action.status,
+          title: `action ${action.status}`,
+          html: '',
+        })),
+        ...(feed.events || []).filter((event) => event.conversation_id === selected).map((event) => ({
+          at: event.created_at,
+          className: event.kind,
+          title: event.kind,
+          html: detailBlock(event.id, 'Detail', jsonText(event.detail)),
+        })),
+      ].sort((left, right) => right.at.localeCompare(left.at));
+      traceNode.innerHTML = cards.map((card) => `
+        <article class="card">
+          <strong class="${esc(card.className)}">${esc(card.title)} <span class="meta">${esc(when(card.at))}</span></strong>
+          ${card.html}
+        </article>
+      `).join('') || '<p class="meta">No trace yet. Send a chat line after this server restart.</p>';
+      listNode.scrollTop = listScroll;
+      traceNode.scrollTop = traceScroll;
+      renderChat(feed, selected);
+      syncChat();
+    }
+
+    function renderChat(feed, selected) {
+      if (pendingConversation && !selected) {
+        shownConversation = '';
+        chatHead.innerHTML = `<strong>${esc(pendingConversation.platform)} · ${esc(pendingConversation.fan_id)}</strong><span class="meta">New conversation</span>`;
+        chatLog.innerHTML = '<p class="meta">No messages yet.</p>';
+        jumpChat = false;
+        return;
+      }
+      const conversation = (feed.conversations || []).find((item) => item.id === selected);
+      const nearBottom = chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 48;
+      const previousTop = chatLog.scrollTop;
+      const follow = jumpChat || selected !== shownConversation || nearBottom;
+      shownConversation = selected;
+      chatHead.innerHTML = conversation
+        ? `<strong>${esc(conversation.platform)} · ${esc(conversation.fan_id)}</strong><span class="meta">${esc(conversation.phase)}</span>`
+        : '<span class="meta">Select a conversation</span>';
+      const messages = (feed.messages || [])
+        .filter((message) => message.conversation_id === selected)
+        .sort((left, right) => left.created_at.localeCompare(right.created_at));
+      const rows = messages.map((message) => {
+        const side = message.kind === 'fan' ? 'in' : 'out';
+        return `<div class="msg ${side}"><div class="bubble">${esc(message.text)}<span class="time">${esc(when(message.created_at))}</span></div></div>`;
+      });
+      if (messages.at(-1)?.kind === 'fan') {
+        rows.push('<div class="msg out waiting"><div class="bubble">…</div></div>');
+      }
+      chatLog.innerHTML = rows.join('') || '<p class="meta">No messages yet.</p>';
+      chatLog.scrollTop = follow ? chatLog.scrollHeight : previousTop;
+      jumpChat = false;
+    }
+
+    function syncChat() {
+      const token = sessionStorage.getItem(tokenKey);
+      const selected = sessionStorage.getItem(selectedKey);
+      const ready = Boolean(token && (
+        pendingConversation
+        || (selected && lastFeed?.conversations?.some((conversation) => conversation.id === selected))
+      ));
+      chatText.disabled = !ready;
+      chatSend.disabled = !ready;
+      newConversationButton.disabled = !token || !accountSource(lastFeed);
+    }
+
+    document.querySelector('#chat-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const token = sessionStorage.getItem(tokenKey);
+      const selected = sessionStorage.getItem(selectedKey);
+      const text = chatText.value.trim();
+      const conversation = lastFeed?.conversations?.find((item) => item.id === selected);
+      const target = conversation || pendingConversation;
+      if (!token || !target || !text) return;
+      chatSend.disabled = true;
+      try {
+        const response = await fetch('/v1/events', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            text,
+            tenant_id: target.tenant_id,
+            platform: target.platform,
+            creator_account_id: target.creator_account_id,
+            fan_id: target.fan_id,
+            profile_key: target.profile_key,
+            profile_approval: 'approved',
+            capabilities: { send_reply: true },
+            operator_channel: true,
+          }),
+        });
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          statusNode.textContent = body.code || body.error || `Request failed (${response.status})`;
+          return;
+        }
+        if (body.conversation_id) {
+          sessionStorage.setItem(selectedKey, body.conversation_id);
+          pendingConversation = null;
+        }
+        chatText.value = '';
+        jumpChat = true;
+        await refresh();
+      } catch (error) {
+        statusNode.textContent = error instanceof Error ? error.message : 'Cannot reach the API';
+      } finally {
+        syncChat();
+      }
+    });
+
+    async function refresh() {
+      const token = sessionStorage.getItem(tokenKey);
+      if (!token) {
+        statusNode.textContent = 'Enter the service token to load the queue.';
+        syncChat();
+        return;
+      }
+      try {
+        const response = await fetch('/v1/hq', { headers: { authorization: `Bearer ${token}` } });
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          statusNode.textContent = body.code || body.error || `Request failed (${response.status})`;
+          return;
+        }
+        render(body);
+      } catch (error) {
+        statusNode.textContent = error instanceof Error ? error.message : 'Cannot reach the API';
+      }
+    }
+
+    refresh();
+    setInterval(refresh, 2000);
+  </script>
+</body>
+</html>

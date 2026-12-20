@@ -6,6 +6,7 @@ import CreatorAvatar from '@/components/CreatorAvatar';
 import FanslyFanPanel from '@/components/fansly/FanslyFanPanel';
 import FanslyKindBadge from '@/components/fansly/FanslyKindBadge';
 import QuickEmojiBar from '@/components/QuickEmojiBar';
+import SuggestReplyToolbarButton from '@/components/suggest/SuggestReplyToolbarButton';
 import FittedMediaPlayer from '@/components/FittedMediaPlayer';
 import VaultMediaLightbox from '@/components/VaultMediaLightbox';
 import { useAuth } from '@/context/AuthContext';
@@ -31,6 +32,7 @@ import {
   listFanslyLists,
   listFanslyVaultAlbums,
   listFanslyVaultMedia,
+  getFanslyFan,
   listFanslyPurchasedMedia,
   sendFanslyMessage,
   updateMessagingDashboardPurchased,
@@ -43,6 +45,7 @@ import {
   type FanslySubscriptionTier,
   type FanslyVaultAlbum,
   type FanslyVaultMedia,
+  type TranslateHistoryItem,
 } from '@/lib/api';
 
 function SentTag({ light }: { light?: boolean }) {
@@ -1315,6 +1318,27 @@ export default function ChatterFansly() {
     );
   const canSend = !sending && (Boolean(draft.trim()) || selectedMedia.length > 0);
 
+  const getSuggestMessages = useCallback((): TranslateHistoryItem[] => {
+    return orderedMessages
+      .filter((message) => typeof message.content === 'string' && message.content.trim())
+      .slice(-20)
+      .map((message) => ({
+        role: selfId && message.senderId === selfId ? 'assistant' : 'user',
+        content: message.content.trim(),
+      }));
+  }, [orderedMessages, selfId]);
+
+  const getSuggestFanNotes = useCallback(async () => {
+    const fanId = selectedChat?.partnerAccountId;
+    if (!selectedCreatorId || !fanId) return '';
+    try {
+      const profile = await getFanslyFan(selectedCreatorId, fanId);
+      return profile.notes || '';
+    } catch {
+      return '';
+    }
+  }, [selectedChat?.partnerAccountId, selectedCreatorId]);
+
   return (
     <AppShell
       title="Fansly Chat"
@@ -2018,6 +2042,19 @@ export default function ChatterFansly() {
                 <QuickEmojiBar
                   disabled={sending}
                   onInsert={(emoji) => setDraft((d) => d + emoji)}
+                  trailing={
+                    selectedCreatorId ? (
+                      <SuggestReplyToolbarButton
+                        creatorId={selectedCreatorId}
+                        platform="fansly"
+                        disabled={sending || orderedMessages.length === 0}
+                        getMessages={getSuggestMessages}
+                        getFanNotes={getSuggestFanNotes}
+                        fanNickname={fanNickname.trim() || null}
+                        onApply={(text) => setDraft(text)}
+                      />
+                    ) : null
+                  }
                 />
                 <div className="flex items-end gap-2 bg-white/80 dark:bg-zinc-900/80 border border-gray-200 dark:border-zinc-800 rounded-2xl p-2 focus-within:border-sky-500/50">
                   <button

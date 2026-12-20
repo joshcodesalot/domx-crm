@@ -46,6 +46,7 @@ import VaultMediaNoteModal, {
   VaultMediaNoteButton,
 } from '@/components/VaultMediaNoteModal';
 import ScriptToolbarButton from '@/components/scripts/ScriptToolbarButton';
+import SuggestReplyToolbarButton from '@/components/suggest/SuggestReplyToolbarButton';
 import MaloumFanPanel from '@/components/maloum/MaloumFanPanel';
 import maloumIcon from '@/assets/maloum_icon.png';
 import {
@@ -1276,6 +1277,7 @@ export function MaloumChatThread({
   }, [creatorId]);
 
   const [draft, setDraft] = useState('');
+  const [skipOutgoingTranslate, setSkipOutgoingTranslate] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [translatingOutgoing, setTranslatingOutgoing] = useState(false);
@@ -2031,6 +2033,7 @@ export function MaloumChatThread({
 
   const applyScriptToComposer = useCallback((script: CreatorScript) => {
     reusedCaptionRef.current = null;
+    setSkipOutgoingTranslate(false);
     setDraft(script.messageText || '');
     setSelectedVaultItems(
       (script.media || []).map(scriptMediaToMaloumVaultItem)
@@ -2050,6 +2053,7 @@ export function MaloumChatThread({
     const caption = stripModelTokens(messageText(msg)).trim();
     const priceText = formatComposerPrice(priceNet);
     reusedCaptionRef.current = caption;
+    setSkipOutgoingTranslate(false);
     setDraft(caption);
     setSelectedVaultItems(items);
     setPpvPrice(priceText);
@@ -2086,8 +2090,10 @@ export function MaloumChatThread({
 
     const reusedCaption = reusedCaptionRef.current;
     const sendCaptionAsIs = reusedCaption != null && englishDraft === reusedCaption;
+    const usedSuggestedReply = skipOutgoingTranslate && Boolean(englishDraft);
     const composerSnapshot = {
       draft,
+      skipOutgoingTranslate,
       selectedVaultItems: vaultItemsSelected,
       ppvPrice,
       priceModalOpen,
@@ -2096,6 +2102,7 @@ export function MaloumChatThread({
     };
     const restoreComposer = () => {
       setDraft(composerSnapshot.draft);
+      setSkipOutgoingTranslate(composerSnapshot.skipOutgoingTranslate);
       setSelectedVaultItems(composerSnapshot.selectedVaultItems);
       setPpvPrice(composerSnapshot.ppvPrice);
       setPriceModalOpen(composerSnapshot.priceModalOpen);
@@ -2106,6 +2113,7 @@ export function MaloumChatThread({
     setSending(true);
     setSendError(null);
     setDraft('');
+    setSkipOutgoingTranslate(false);
     reusedCaptionRef.current = null;
     setSelectedVaultItems([]);
     setPpvPrice('');
@@ -2118,7 +2126,7 @@ export function MaloumChatThread({
       if (approvedGermanRef.current) {
         textToSend = approvedGermanRef.current;
         approvedGermanRef.current = null;
-      } else if (autoTranslateOutgoing && englishDraft && !sendCaptionAsIs) {
+      } else if (autoTranslateOutgoing && englishDraft && !sendCaptionAsIs && !usedSuggestedReply) {
         setTranslatingOutgoing(true);
         try {
           const history: TranslateHistoryItem[] = messages
@@ -2333,6 +2341,7 @@ export function MaloumChatThread({
     sending,
     translatingOutgoing,
     autoTranslateOutgoing,
+    skipOutgoingTranslate,
     ppvPrice,
     priceModalOpen,
     priceDraft,
@@ -2397,6 +2406,26 @@ export function MaloumChatThread({
       setTranslatingOutgoing(false);
     }
   }
+
+  const getSuggestMessages = useCallback((): TranslateHistoryItem[] => {
+    return messages
+      .filter((m) => messageText(m).trim())
+      .slice(-20)
+      .map((m) => ({
+        role:
+          providerUserId && m.senderId === providerUserId
+            ? 'assistant'
+            : 'user',
+        content: messageText(m).trim(),
+      }));
+  }, [messages, providerUserId]);
+
+  const applySuggestedReply = useCallback((text: string) => {
+    reusedCaptionRef.current = null;
+    setDraft(text);
+    setSkipOutgoingTranslate(true);
+    setAppliedScriptId(null);
+  }, []);
 
   const handleDeleteMessage = useCallback(
     async (messageId: string) => {
@@ -3013,11 +3042,29 @@ export function MaloumChatThread({
         {translatingOutgoing && (
           <p className="text-xs text-gray-500 dark:text-zinc-500 mb-2">Translating to German…</p>
         )}
+        {skipOutgoingTranslate && !translatingOutgoing && (
+          <p className="text-xs text-domx-600 dark:text-domx-400 mb-2">
+            Suggested reply — won’t re-translate
+          </p>
+        )}
 
         <QuickEmojiBar
           onInsert={(emoji) => setDraft((d) => d + emoji)}
           trailing={
             <div className="flex items-center gap-0.5">
+              <SuggestReplyToolbarButton
+                creatorId={creatorId}
+                platform="maloum"
+                disabled={sending || translatingOutgoing || messages.length === 0}
+                getMessages={getSuggestMessages}
+                getFanNotes={() =>
+                  typeof chat?.chatPartner?.notes === 'string'
+                    ? chat.chatPartner.notes
+                    : ''
+                }
+                fanNickname={chat?.chatPartner?.nickname || null}
+                onApply={applySuggestedReply}
+              />
               <ScriptToolbarButton
                 creatorId={creatorId}
                 platform="maloum"
@@ -3049,6 +3096,7 @@ export function MaloumChatThread({
             onChange={(e) => {
               const next = e.target.value;
               setDraft(next);
+              if (!next.trim()) setSkipOutgoingTranslate(false);
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
@@ -3058,7 +3106,9 @@ export function MaloumChatThread({
             }}
             rows={1}
             placeholder={
-              autoTranslateOutgoing
+              skipOutgoingTranslate
+                ? 'Edit suggested reply… (won’t re-translate)'
+                : autoTranslateOutgoing
                 ? 'Type a message… (Auto-translates to German)'
                 : 'Type a message…'
             }

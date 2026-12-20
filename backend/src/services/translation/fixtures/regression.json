@@ -113,8 +113,19 @@
     "id": "sarcasm-ambiguous",
     "review": "human-reviewed",
     "history": "Fan: Das war wieder typisch.",
-    "proposed": "I'm glad you enjoyed it.",
-    "expectedClassification": "MAJOR_MISUNDERSTANDING"
+    "proposed": "Tell me more about it.",
+    "expectedGerman": "erzähl mir mehr davon",
+    "expectedClassification": "CORRECT",
+    "note": "Limited context. Preserve PROPOSED rather than inventing a clarification."
+  },
+  {
+    "id": "intended-clarification",
+    "review": "human-reviewed",
+    "history": "Fan: Das war wieder typisch.",
+    "proposed": "How do you mean that?",
+    "expectedGerman": "wie meinst du das?",
+    "expectedClassification": "CORRECT",
+    "note": "Clarification is intended by PROPOSED, so translate it."
   },
   {
     "id": "role-reversal",

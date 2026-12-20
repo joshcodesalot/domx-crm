@@ -1,4 +1,5 @@
-const PROMPT_VERSION = '2026-12-14.1';
+const PROMPT_VERSION = '2026-12-19.v4';
+const DEFAULT_TOP_P = 0.9;
 
 const TRANSLATION_MODES = ['strict', 'contextual', 'protected'];
 const CONTEXT_WINDOWS = [8, 12, 20, 30, 50];
@@ -42,6 +43,7 @@ function clampScore(value) {
 
 module.exports = {
   PROMPT_VERSION,
+  DEFAULT_TOP_P,
   TRANSLATION_MODES,
   CONTEXT_WINDOWS,
   DEFAULT_MODE,

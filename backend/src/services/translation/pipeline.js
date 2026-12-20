@@ -4,7 +4,7 @@ const { compareCommercial } = require('./commercial');
 const { compareCommitments } = require('./commitments');
 const { buildRisk } = require('./risk');
 const { applyPromptOverrides, buildUserPayload } = require('./prompt');
-const { PROMPT_VERSION } = require('./constants');
+const { PROMPT_VERSION, DEFAULT_TOP_P } = require('./constants');
 
 function correctionHint({ schemaError, pronoun, commercial, commitment }) {
   const lines = ['The previous output failed validation. Return only the JSON object.'];
@@ -53,6 +53,7 @@ async function runTranslation({
   terms,
   fanContext,
   temperature,
+  topP,
   timeoutMs,
   model,
   complete,
@@ -88,6 +89,7 @@ async function runTranslation({
           { role: 'user', content },
         ],
         temperature,
+        top_p: typeof topP === 'number' ? topP : DEFAULT_TOP_P,
         timeoutMs,
         model,
       });
