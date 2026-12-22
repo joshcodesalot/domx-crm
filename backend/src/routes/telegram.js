@@ -18,6 +18,7 @@ const {
   persistPendingConnect,
   applyReconnectReady,
   listDialogs,
+  listChannels,
   listMessages,
   searchMessagesInChat,
   listChatMembers,
@@ -494,6 +495,28 @@ router.post(
       });
     } catch (err) {
       return handleTelegramError(res, err, 'Telegram reconnect complete error:');
+    }
+  }
+);
+
+router.get(
+  '/:id/telegram/channels',
+  authenticate,
+  requirePermission('mass_messages.send'),
+  async (req, res) => {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      return res.status(400).json({ error: 'Invalid creator ID' });
+    }
+    try {
+      const creator = await requireTelegramCreator(req, res);
+      if (!creator) return undefined;
+      const channels = await listChannels(id, {
+        limit: Number(req.query.limit) || 200,
+      });
+      return res.json({ channels });
+    } catch (err) {
+      return handleTelegramError(res, err, 'List Telegram channels error:');
     }
   }
 );

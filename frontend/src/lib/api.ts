@@ -4119,6 +4119,17 @@ export interface TelegramDialog {
   notes?: string;
   displayName: string;
   fan: TelegramFan;
+  canPost?: boolean;
+}
+
+export interface TelegramChannel {
+  peerId: string;
+  kind: 'channel';
+  title: string;
+  displayName: string;
+  username?: string | null;
+  avatarUrl?: string | null;
+  canPost: boolean;
 }
 
 export async function startTelegramConnect(input: {
@@ -4186,6 +4197,12 @@ export async function getTelegramDialogs(
   creatorId: string
 ): Promise<{ dialogs: TelegramDialog[] }> {
   return request(`/api/creators/${creatorId}/telegram/dialogs`);
+}
+
+export async function listTelegramChannels(
+  creatorId: string
+): Promise<{ channels: TelegramChannel[] }> {
+  return request(`/api/creators/${creatorId}/telegram/channels`);
 }
 
 export async function getTelegramMessages(
@@ -7047,7 +7064,7 @@ export async function updateModerationEvent(
   });
 }
 
-export type ScheduledContentKind = 'mass_message' | 'feed_post';
+export type ScheduledContentKind = 'mass_message' | 'feed_post' | 'channel_post';
 export type ScheduledContentStatus =
   | 'pending'
   | 'running'
@@ -7091,6 +7108,8 @@ export interface CreatorScheduleSettings {
   includeLists?: ScheduleNamedRef[];
   excludeLists?: ScheduleNamedRef[];
   categoryLists?: ScheduleNamedRef[];
+  telegramChannelPeerId?: string | null;
+  telegramChannelTitle?: string | null;
 }
 
 export interface MassUnsendAllProgress {
@@ -7114,6 +7133,7 @@ export async function listScheduledContent(options: {
   status?: string;
   creatorId?: string;
   archived?: boolean;
+  kind?: ScheduledContentKind;
 } = {}): Promise<{ jobs: ScheduledContentJob[] }> {
   const params = new URLSearchParams();
   if (options.from) params.set('from', options.from);
@@ -7121,6 +7141,7 @@ export async function listScheduledContent(options: {
   if (options.status) params.set('status', options.status);
   if (options.creatorId) params.set('creatorId', options.creatorId);
   if (options.archived) params.set('archived', '1');
+  if (options.kind) params.set('kind', options.kind);
   const query = params.toString();
   return request(`/api/scheduled-content${query ? `?${query}` : ''}`);
 }
@@ -7157,6 +7178,8 @@ export async function updateScheduleSettings(
     includeLists?: ScheduleNamedRef[];
     excludeLists?: ScheduleNamedRef[];
     categoryLists?: ScheduleNamedRef[];
+    telegramChannelPeerId?: string | null;
+    telegramChannelTitle?: string | null;
   }
 ): Promise<{ settings: CreatorScheduleSettings }> {
   return request(`/api/scheduled-content/settings/${creatorId}`, {

@@ -1659,6 +1659,21 @@ async function throwIfDialogFlood(creatorId, err) {
   throw dialogFloodError(seconds);
 }
 
+async function listChannels(creatorId, { limit = 200 } = {}) {
+  const dialogs = await listDialogs(creatorId, { limit });
+  return dialogs
+    .filter((dialog) => dialog.kind === 'channel')
+    .map((dialog) => ({
+      peerId: String(dialog.peerId),
+      kind: 'channel',
+      title: dialog.title || dialog.displayName || 'Channel',
+      displayName: dialog.displayName || dialog.title || 'Channel',
+      username: dialog.username || null,
+      avatarUrl: dialog.avatarUrl || null,
+      canPost: dialog.canPost !== false,
+    }));
+}
+
 async function listDialogs(creatorId, { limit = 80 } = {}) {
   const cap = dialogListLimit(limit);
   const cached = freshDialogList(creatorId, cap);
@@ -1717,6 +1732,7 @@ async function collectDialogs(creatorId, limit = 80) {
       unreadCount: Number(dialog.unreadCount) || 0,
       lastMessage: serializeMessage(dialog.lastMessage),
       user: kind === 'dm' ? serializeUserPreview(peer) : null,
+      canPost: peerCanPost(peer),
       ...dmCountryFields(peer, kind),
     });
   }
@@ -4441,6 +4457,7 @@ module.exports = {
   disconnectCreator,
   getClient,
   listDialogs,
+  listChannels,
   listAllDmPeers,
   listRecentDmPeerIds,
   listMessages,

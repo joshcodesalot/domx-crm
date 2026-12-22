@@ -32,6 +32,16 @@ const {
   refsEqual,
   resolveNamedRefs,
 } = require('./scheduleNamedRefs');
+const { applyModeration } = require('./contentModeration');
+const { listChannels, sendText, sendVaultToPeer } = require('./telegramWorker');
+const {
+  normalizeChannelPeerId,
+  normalizeVaultIds,
+  findChannel,
+  assertPostableChannel,
+  validateChannelPostContent,
+  jobTimeoutMs: channelAwareTimeoutMs,
+} = require('./telegramChannelSchedule');
 
 const POLL_MS = 15_000;
 /** A crashed process leaves rows in `running`. Clear them so later jobs can start. */
@@ -43,8 +53,6 @@ const MAX_IN_FLIGHT = 4;
  * that, plus the send itself, so a hung platform call fails the job.
  * Telegram sends one recipient at a time and can legitimately run much longer.
  */
-const JOB_TIMEOUT_MS = 8 * 60 * 1000;
-const TELEGRAM_JOB_TIMEOUT_MS = 3 * 60 * 60 * 1000;
 const HEARTBEAT_MS = 60 * 1000;
 const STALE_RUNNING_ERROR = 'Send did not finish and was cleared so later jobs can run';
 const DEFAULT_AUDIENCE = [
@@ -255,6 +263,87 @@ async function sendFourBasedMass(job, settings, text) {
       ? asIdList(payload.filter)
       : settings.audienceFilters,
     fileStackId,
+  });
+}
+
+async function recordChannelVaultSent({ creatorId, fanId, itemIds, userId }) {
+  const ids = (itemIds || []).filter(Boolean);
+  if (!ids.length) return;
+  await pool.query(
+    `INSERT INTO telegram_vault_sent ("creatorId", "fanId", "itemId", "sentByUserId")
+     SELECT $1, $2, x.item_id, $3
+     FROM unnest($4::uuid[]) AS x(item_id)
+     ON CONFLICT ("creatorId", "fanId", "itemId")
+     DO UPDATE SET
+       "sentByUserId" = COALESCE(EXCLUDED."sentByUserId", telegram_vault_sent."sentByUserId"),
+       "sentAt" = NOW()`,
+    [creatorId, String(fanId), userId || null, ids]
+  );
+}
+
+async function sendTelegramChannelPost(job, text) {
+  if (job.platform !== 'telegram') {
+    throw new Error('Channel posts are only for Telegram creators');
+  }
+  const payload = job.payload && typeof job.payload === 'object' ? job.payload : {};
+  const peerId = normalizeChannelPeerId(payload.peerId);
+  if (!peerId) {
+    throw new Error('Scheduled channel post is missing a channel');
+  }
+  const vaultIds = normalizeVaultIds(payload);
+  const caption = String(text || job.bodyText || '').trim();
+  validateChannelPostContent({ bodyText: caption, vaultIds });
+
+  const channels = await listChannels(job.creatorId, { limit: 200 });
+  assertPostableChannel(findChannel(channels, peerId));
+
+  if (caption) {
+    const creator = await pool.query(
+      `SELECT "displayName" FROM creators WHERE id = $1`,
+      [job.creatorId]
+    );
+    const moderation = await applyModeration({
+      germanText: caption,
+      englishText: '',
+      userId: job.createdByUserId,
+      creatorId: job.creatorId,
+      platform: 'telegram',
+      chatId: peerId,
+      fanId: peerId,
+      fanUsername: null,
+      creatorName: creator.rows[0]?.displayName || null,
+      chatterName: null,
+    });
+    if (moderation.blocked) {
+      throw new Error(moderation.message || 'Channel post blocked by moderation');
+    }
+  }
+
+  if (vaultIds.length === 0) {
+    await sendText(job.creatorId, peerId, caption);
+    return;
+  }
+
+  const items = await pool.query(
+    `SELECT id, kind, "storageKey", "thumbKey", "fileName", "mimeType"
+     FROM telegram_vault_items
+     WHERE "creatorId" = $1 AND id = ANY($2::uuid[])`,
+    [job.creatorId, vaultIds]
+  );
+  if (items.rows.length !== vaultIds.length) {
+    throw new Error('One or more vault items were not found');
+  }
+  const byId = new Map(items.rows.map((row) => [row.id, row]));
+  const ordered = vaultIds.map((itemId) => byId.get(itemId)).filter(Boolean);
+  await sendVaultToPeer(job.creatorId, peerId, {
+    items: ordered,
+    caption,
+  });
+  await recordChannelVaultSent({
+    creatorId: job.creatorId,
+    fanId: peerId,
+    itemIds: ordered.map((row) => row.id),
+    userId: job.createdByUserId,
   });
 }
 
@@ -546,6 +635,11 @@ async function executeJob(job) {
     Boolean(english);
   const text = shouldTranslate ? await translateCaption(english, job) : english;
 
+  if (job.kind === 'channel_post') {
+    await sendTelegramChannelPost(job, text);
+    return;
+  }
+
   if (job.kind === 'mass_message') {
     await unsendBeforeScheduledMass(job);
     if (job.platform === '4based') {
@@ -659,7 +753,7 @@ async function heartbeatJob(id) {
 }
 
 function jobTimeoutMs(job) {
-  return job.platform === 'telegram' ? TELEGRAM_JOB_TIMEOUT_MS : JOB_TIMEOUT_MS;
+  return channelAwareTimeoutMs(job);
 }
 
 function withTimeout(work, ms, message) {

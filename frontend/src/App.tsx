@@ -46,6 +46,7 @@ const TelegramSextingSession = lazy(() => import('@/pages/TelegramSextingSession
 const TelegramAlternativePayments = lazy(() => import('@/pages/TelegramAlternativePayments'));
 const TelegramMassMessage = lazy(() => import('@/pages/TelegramMassMessage'));
 const TelegramLists = lazy(() => import('@/pages/TelegramLists'));
+const TelegramChannelSchedule = lazy(() => import('@/pages/TelegramChannelSchedule'));
 const MessagingDashboard = lazy(() => import('@/pages/MessagingDashboard'));
 const SalesLogs = lazy(() => import('@/pages/SalesLogs'));
 const AlternativePayments = lazy(() => import('@/pages/AlternativePayments'));
@@ -421,6 +422,10 @@ function AppRoutes() {
                     <Route path="/chatter/fansly/mass-message" element={<FanslyMassMessage />} />
                     <Route path="/chatter/fansly/feed" element={<FanslyFeed />} />
                     <Route path="/chatter/telegram/lists" element={<TelegramLists />} />
+                    <Route
+                      path="/chatter/telegram/channel-schedule"
+                      element={<TelegramChannelSchedule />}
+                    />
                   </Route>
                   <Route element={<PermissionRoute permission="fan_scraper.use" />}>
                     <Route

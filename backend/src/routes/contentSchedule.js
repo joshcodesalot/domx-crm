@@ -25,15 +25,20 @@ const {
   getUnsendBeforeMass,
   setUnsendBeforeMass,
 } = require('../services/appSettings');
+const { listChannels } = require('../services/telegramWorker');
+const {
+  isValidUuid,
+  normalizeChannelPeerId,
+  normalizeVaultIds,
+  findChannel,
+  assertPostableChannel,
+  validateChannelPostContent,
+  snapshotChannelPayload,
+  parseScheduledKind,
+} = require('../services/telegramChannelSchedule');
 
 const router = express.Router();
 
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-function isValidUuid(value) {
-  return typeof value === 'string' && UUID_RE.test(value);
-}
 
 function staffTimeZone(req) {
   return normalizeTimeZone(req.user?.timezone);
@@ -140,7 +145,50 @@ function mapSettings(row, creatorId) {
     includeLists,
     excludeLists,
     categoryLists,
+    telegramChannelPeerId: row?.telegramChannelPeerId || null,
+    telegramChannelTitle: row?.telegramChannelTitle || null,
   };
+}
+
+async function loadSavedChannelSettings(creatorId) {
+  const result = await pool.query(
+    `SELECT "telegramChannelPeerId", "telegramChannelTitle"
+     FROM creator_schedule_settings
+     WHERE "creatorId" = $1`,
+    [creatorId]
+  );
+  return {
+    telegramChannelPeerId: result.rows[0]?.telegramChannelPeerId || null,
+    telegramChannelTitle: result.rows[0]?.telegramChannelTitle || null,
+  };
+}
+
+async function resolveSavedPostableChannel(creatorId) {
+  const saved = await loadSavedChannelSettings(creatorId);
+  const peerId = normalizeChannelPeerId(saved.telegramChannelPeerId);
+  if (!peerId) {
+    throw new Error('Select a Telegram channel for this creator first');
+  }
+  const channels = await listChannels(creatorId, { limit: 200 });
+  const channel = assertPostableChannel(findChannel(channels, peerId));
+  return {
+    peerId,
+    channelTitle: channel.displayName || channel.title || saved.telegramChannelTitle || 'Channel',
+    canPost: channel.canPost !== false,
+  };
+}
+
+async function assertOwnedVaultIds(creatorId, vaultIds) {
+  if (!vaultIds.length) return [];
+  const items = await pool.query(
+    `SELECT id FROM telegram_vault_items
+     WHERE "creatorId" = $1 AND id = ANY($2::uuid[])`,
+    [creatorId, vaultIds]
+  );
+  if (items.rows.length !== vaultIds.length) {
+    throw new Error('One or more vault items were not found');
+  }
+  return vaultIds;
 }
 
 async function accessibleCreatorIds(user) {
@@ -321,6 +369,7 @@ router.get('/', async (req, res) => {
     const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
     const creatorId =
       typeof req.query.creatorId === 'string' ? req.query.creatorId.trim() : '';
+    const kind = typeof req.query.kind === 'string' ? req.query.kind.trim() : '';
 
     const allowedIds = await accessibleCreatorIds(req.user);
     const params = [];
@@ -354,6 +403,13 @@ router.get('/', async (req, res) => {
       }
       params.push(creatorId);
       where.push(`j."creatorId" = $${params.length}`);
+    }
+    if (kind) {
+      if (!['mass_message', 'feed_post', 'channel_post'].includes(kind)) {
+        return res.status(400).json({ error: 'Invalid job kind' });
+      }
+      params.push(kind);
+      where.push(`j.kind = $${params.length}`);
     }
 
     const hasRange =
@@ -489,7 +545,8 @@ router.get('/settings', async (req, res) => {
     }
     const result = await pool.query(
       `SELECT c.id, c."displayName", c.platform, s."audienceFilters",
-              s."includeListIds", s."excludeListIds", s."categoryIds"
+              s."includeListIds", s."excludeListIds", s."categoryIds",
+              s."telegramChannelPeerId", s."telegramChannelTitle"
        FROM creators c
        LEFT JOIN creator_schedule_settings s ON s."creatorId" = c.id
        ${where}
@@ -520,22 +577,75 @@ router.put('/settings/:creatorId', async (req, res) => {
       return res.status(403).json({ error: 'You do not have access to this creator' });
     }
     const body = req.body || {};
-    const audienceFilters = asIdList(body.audienceFilters);
-    const includeLists = asNamedRefs(body.includeLists || body.includeListIds);
-    const excludeLists = asNamedRefs(body.excludeLists || body.excludeListIds);
-    const categoryLists = asNamedRefs(body.categoryLists || body.categoryIds).slice(
-      0,
-      3
+    const existing = await pool.query(
+      `SELECT * FROM creator_schedule_settings WHERE "creatorId" = $1`,
+      [creatorId]
     );
+    const current = existing.rows[0] || null;
+    const targetingProvided =
+      body.audienceFilters !== undefined ||
+      body.includeLists !== undefined ||
+      body.includeListIds !== undefined ||
+      body.excludeLists !== undefined ||
+      body.excludeListIds !== undefined ||
+      body.categoryLists !== undefined ||
+      body.categoryIds !== undefined;
+    const audienceFilters = targetingProvided
+      ? asIdList(body.audienceFilters)
+      : asIdList(current?.audienceFilters);
+    const includeLists = targetingProvided
+      ? asNamedRefs(body.includeLists || body.includeListIds)
+      : asNamedRefs(current?.includeListIds);
+    const excludeLists = targetingProvided
+      ? asNamedRefs(body.excludeLists || body.excludeListIds)
+      : asNamedRefs(current?.excludeListIds);
+    const categoryLists = targetingProvided
+      ? asNamedRefs(body.categoryLists || body.categoryIds).slice(0, 3)
+      : asNamedRefs(current?.categoryIds).slice(0, 3);
+
+    let telegramChannelPeerId = current?.telegramChannelPeerId || null;
+    let telegramChannelTitle = current?.telegramChannelTitle || null;
+    if (body.telegramChannelPeerId !== undefined) {
+      const creator = await pool.query(
+        `SELECT id, platform FROM creators WHERE id = $1`,
+        [creatorId]
+      );
+      if (!creator.rows[0] || creator.rows[0].platform !== 'telegram') {
+        return res.status(400).json({ error: 'Channel selection is only for Telegram creators' });
+      }
+      const nextPeerId = normalizeChannelPeerId(body.telegramChannelPeerId);
+      if (!nextPeerId) {
+        telegramChannelPeerId = null;
+        telegramChannelTitle = null;
+      } else {
+        const channels = await listChannels(creatorId, { limit: 200 });
+        const channel = findChannel(channels, nextPeerId);
+        try {
+          assertPostableChannel(channel);
+        } catch (err) {
+          return res.status(400).json({ error: err.message });
+        }
+        telegramChannelPeerId = nextPeerId;
+        telegramChannelTitle =
+          String(body.telegramChannelTitle || '').trim() ||
+          channel.displayName ||
+          channel.title ||
+          'Channel';
+      }
+    }
+
     const result = await pool.query(
       `INSERT INTO creator_schedule_settings (
-         "creatorId", "audienceFilters", "includeListIds", "excludeListIds", "categoryIds"
-       ) VALUES ($1,$2::jsonb,$3::jsonb,$4::jsonb,$5::jsonb)
+         "creatorId", "audienceFilters", "includeListIds", "excludeListIds", "categoryIds",
+         "telegramChannelPeerId", "telegramChannelTitle"
+       ) VALUES ($1,$2::jsonb,$3::jsonb,$4::jsonb,$5::jsonb,$6,$7)
        ON CONFLICT ("creatorId") DO UPDATE SET
          "audienceFilters" = EXCLUDED."audienceFilters",
          "includeListIds" = EXCLUDED."includeListIds",
          "excludeListIds" = EXCLUDED."excludeListIds",
          "categoryIds" = EXCLUDED."categoryIds",
+         "telegramChannelPeerId" = EXCLUDED."telegramChannelPeerId",
+         "telegramChannelTitle" = EXCLUDED."telegramChannelTitle",
          "updatedAt" = NOW()
        RETURNING *`,
       [
@@ -544,12 +654,14 @@ router.put('/settings/:creatorId', async (req, res) => {
         JSON.stringify(includeLists),
         JSON.stringify(excludeLists),
         JSON.stringify(categoryLists),
+        telegramChannelPeerId,
+        telegramChannelTitle,
       ]
     );
     res.json({ settings: mapSettings(result.rows[0], creatorId) });
   } catch (err) {
     console.error('Update schedule settings error:', err);
-    res.status(500).json({ error: 'Internal server error' });
+    res.status(500).json({ error: err.message || 'Internal server error' });
   }
 });
 
@@ -588,7 +700,7 @@ router.post('/', (req, res, next) => {
 }, async (req, res) => {
   try {
     const body = req.body || {};
-    const kind = body.kind === 'feed_post' ? 'feed_post' : 'mass_message';
+    const kind = parseScheduledKind(body.kind);
     const platform = normalizePlatform(body.platform);
     const creatorId = String(body.creatorId || '').trim();
     const runAt = parseBusinessDateTime(body.runAt || body.datetime, staffTimeZone(req));
@@ -600,6 +712,9 @@ router.post('/', (req, res, next) => {
     }
     if (platform === 'telegram' && kind === 'feed_post') {
       return res.status(400).json({ error: 'Telegram can only schedule mass messages' });
+    }
+    if (kind === 'channel_post' && platform !== 'telegram') {
+      return res.status(400).json({ error: 'Channel posts are only for Telegram creators' });
     }
     if (!runAt) {
       return res.status(400).json({ error: 'runAt / datetime is required' });
@@ -627,16 +742,30 @@ router.post('/', (req, res, next) => {
       payload = body.payload;
     }
 
+    const bodyText = String(body.bodyText || body.message || body.caption || '');
+    let nextPayload = kind === 'mass_message' ? normalizeMassPayload(platform, payload) : payload;
+    if (kind === 'channel_post') {
+      try {
+        const vaultIds = normalizeVaultIds(payload);
+        validateChannelPostContent({ bodyText, vaultIds });
+        await assertOwnedVaultIds(creatorId, vaultIds);
+        const channel = await resolveSavedPostableChannel(creatorId);
+        nextPayload = snapshotChannelPayload(channel, vaultIds);
+      } catch (err) {
+        return res.status(400).json({ error: err.message || 'Could not schedule channel post' });
+      }
+    }
+
     const row = await insertJob({
       kind,
       creatorId,
       platform,
       runAt,
-      bodyText: String(body.bodyText || body.message || body.caption || ''),
-      translateBody: parseTranslateBody(body.translateBody, true),
+      bodyText,
+      translateBody: kind === 'channel_post' ? false : parseTranslateBody(body.translateBody, true),
       imageFileName: req.file?.originalname || body.imageFileName || null,
       storedPath: req.file?.path || null,
-      payload: kind === 'mass_message' ? normalizeMassPayload(platform, payload) : payload,
+      payload: nextPayload,
       userId: req.user.id,
     });
     res.status(201).json({ job: mapJob({ ...row, displayName: creator.rows[0].displayName }) });

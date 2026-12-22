@@ -5,7 +5,7 @@ import { listScheduledContent, type ScheduledContentJob } from '@/lib/api';
 import { berlinMonthUtcRange, berlinNowParts, useStaffTimeZone } from '@/lib/berlinTime';
 
 export type ScheduleJobPlatformFilter = 'all' | 'maloum' | '4based' | 'telegram' | 'fansly';
-export type ScheduleJobKindFilter = 'all' | 'feed_post' | 'mass_message';
+export type ScheduleJobKindFilter = 'all' | 'feed_post' | 'mass_message' | 'channel_post';
 
 export default function ScheduleDateTimePicker({
   date,
@@ -50,6 +50,7 @@ export default function ScheduleDateTimePicker({
     () =>
       jobs.filter((job) => {
         if (platformFilter !== 'all' && job.platform !== platformFilter) return false;
+        if (kindFilter === 'all' && job.kind === 'channel_post') return false;
         if (kindFilter !== 'all' && job.kind !== kindFilter) return false;
         return true;
       }),

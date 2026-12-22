@@ -499,6 +499,12 @@ export default function Sidebar({ activePage = 'dashboard' }: { activePage?: Sid
             onClick: () => go('/chatter/telegram/lists'),
             active: toolActive('/chatter/telegram/lists'),
           },
+          {
+            label: 'Channel Schedule',
+            icon: <CalendarDays className="w-4 h-4" />,
+            onClick: () => go('/chatter/telegram/channel-schedule'),
+            active: toolActive('/chatter/telegram/channel-schedule'),
+          },
         ]
       : []),
     {

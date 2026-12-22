@@ -359,7 +359,7 @@ export default function ContentSchedule() {
         getUnsendBeforeMassSetting(),
       ]);
       setCreators(creatorRes.creators || []);
-      setJobs(jobRes.jobs || []);
+      setJobs((jobRes.jobs || []).filter((job) => job.kind !== 'channel_post'));
       setSettings(settingRes.settings || []);
       setUnsendBeforeMass(unsendRes.enabled !== false);
       setCanEditUnsendBeforeMass(Boolean(unsendRes.canEdit));
