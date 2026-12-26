@@ -93,6 +93,7 @@ function toCreator(row) {
     lastValidatedAt: row.lastValidatedAt || null,
     marketingEnabled: Boolean(row.marketingEnabled),
     aiEnabled: Boolean(row.aiEnabled),
+    aiInfoSheet: typeof row.aiInfoSheet === 'string' ? row.aiInfoSheet : '',
     authRefreshState: row.authRefreshState || 'active',
     accessTokenExpiresAt: row.accessTokenExpiresAt || null,
     createdAt: row.createdAt,
@@ -326,7 +327,7 @@ const CREATOR_SELECT_COLUMNS = `
   id, "displayName", username, platform, "connectionStatus",
   "postLoginUrl", "avatarUrl", "avatarSource", "staffCount", "accountId", "partitionId",
   "loginEmail", "encryptedLoginPassword", "lastValidatedAt", "authRefreshState",
-  "accessTokenExpiresAt", "marketingEnabled", "aiEnabled", "createdAt", "updatedAt",
+  "accessTokenExpiresAt", "marketingEnabled", "aiEnabled", "aiInfoSheet", "createdAt", "updatedAt",
   ("encryptedProxy" IS NOT NULL) AS "hasCustomProxy"
 `;
 
@@ -367,7 +368,7 @@ router.get('/', authenticate, requirePermission('creators.view'), async (req, re
                 c."postLoginUrl", c."avatarUrl", c."avatarSource", c."staffCount", c."accountId",
                 c."partitionId", c."loginEmail", c."encryptedLoginPassword", c."lastValidatedAt",
                 c."authRefreshState", c."accessTokenExpiresAt", c."marketingEnabled",
-                c."aiEnabled", c."createdAt", c."updatedAt",
+                c."aiEnabled", c."aiInfoSheet", c."createdAt", c."updatedAt",
                 (c."encryptedProxy" IS NOT NULL) AS "hasCustomProxy"
          FROM creators c
          INNER JOIN creator_staff_assignments a
@@ -1794,6 +1795,46 @@ router.patch(
       res.json({ creator: toCreator(result.rows[0]) });
     } catch (err) {
       console.error('Set creator AI error:', err);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  }
+);
+
+router.patch(
+  '/:id/ai-info-sheet',
+  authenticate,
+  requirePermission('creators.manage'),
+  async (req, res) => {
+    const { id } = req.params;
+    const infoSheet = req.body?.infoSheet;
+
+    if (!isValidUuid(id)) {
+      return res.status(400).json({ error: 'Invalid creator ID' });
+    }
+    if (typeof infoSheet !== 'string') {
+      return res.status(400).json({ error: 'infoSheet must be a string' });
+    }
+    if (infoSheet.length > 20000) {
+      return res.status(400).json({ error: 'infoSheet is too long' });
+    }
+
+    try {
+      const result = await pool.query(
+        `UPDATE creators
+         SET "aiInfoSheet" = $2,
+             "updatedAt" = NOW()
+         WHERE id = $1
+         RETURNING ${CREATOR_SELECT_COLUMNS}`,
+        [id, infoSheet]
+      );
+
+      if (result.rows.length === 0) {
+        return res.status(404).json({ error: 'Creator not found' });
+      }
+
+      res.json({ creator: toCreator(result.rows[0]) });
+    } catch (err) {
+      console.error('Set creator AI info sheet error:', err);
       res.status(500).json({ error: 'Internal server error' });
     }
   }

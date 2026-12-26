@@ -13,6 +13,9 @@ function toConversation(row) {
     paused: Boolean(row.paused),
     pauseReason: row.pauseReason || null,
     presetSent: Boolean(row.presetSent),
+    horniness: row.horniness == null ? null : Number(row.horniness),
+    readiness: row.readiness == null ? null : Number(row.readiness),
+    scoresUpdatedAt: row.scoresUpdatedAt || null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -39,7 +42,7 @@ function toEscalation(row) {
 
 async function getCreatorAiState(creatorId) {
   const result = await pool.query(
-    `SELECT id, "displayName", platform, "connectionStatus", "aiEnabled"
+    `SELECT id, "displayName", platform, "connectionStatus", "aiEnabled", "aiInfoSheet"
      FROM creators
      WHERE id = $1`,
     [creatorId]
@@ -98,6 +101,35 @@ async function upsertConversation({
       String(fanId || ''),
       String(fanLabel || ''),
     ]
+  );
+  return toConversation(result.rows[0]);
+}
+
+async function updateScores(conversationId, { horniness, readiness } = {}) {
+  if (horniness == null && readiness == null) {
+    return getConversationById(conversationId);
+  }
+  const result = await pool.query(
+    `UPDATE ai_warmup_conversations
+     SET horniness = COALESCE($2, horniness),
+         readiness = COALESCE($3, readiness),
+         "scoresUpdatedAt" = NOW(),
+         "updatedAt" = NOW()
+     WHERE id = $1
+     RETURNING *`,
+    [
+      conversationId,
+      horniness == null ? null : horniness,
+      readiness == null ? null : readiness,
+    ]
+  );
+  return toConversation(result.rows[0]);
+}
+
+async function getConversationById(conversationId) {
+  const result = await pool.query(
+    `SELECT * FROM ai_warmup_conversations WHERE id = $1`,
+    [conversationId]
   );
   return toConversation(result.rows[0]);
 }
@@ -231,6 +263,7 @@ module.exports = {
   getConversation,
   upsertConversation,
   markProcessed,
+  updateScores,
   pauseConversation,
   resumeConversation,
   pauseByChat,

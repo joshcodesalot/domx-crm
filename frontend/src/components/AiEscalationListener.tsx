@@ -49,10 +49,58 @@ function popupCopy(event: {
       }`,
     };
   }
-  if (event.reason === 'bot_check_repeat') {
+  if (event.reason === 'bot_check_repeat' || event.reason === 'authenticity_question') {
     return {
-      title: 'Fan asked again if this is AI',
-      message: `${fan} on ${creator} asked again whether this is a bot or AI. Please take over.${
+      title: 'Fan asked if this is AI',
+      message: `${fan} on ${creator} asked whether this is a bot or AI. Please take over.${
+        snippet ? `\n\n"${snippet}"` : ''
+      }`,
+    };
+  }
+  if (event.reason === 'session_inquiry') {
+    return {
+      title: 'Fan asked about a session',
+      message: `${fan} on ${creator} asked how a session works. AI paused this chat for you.${
+        snippet ? `\n\n"${snippet}"` : ''
+      }`,
+    };
+  }
+  if (event.reason === 'task_request') {
+    return {
+      title: 'Fan asked for a task',
+      message: `${fan} on ${creator} asked for an assignment or task. Please take over.${
+        snippet ? `\n\n"${snippet}"` : ''
+      }`,
+    };
+  }
+  if (event.reason === 'offer_inquiry') {
+    return {
+      title: 'Fan asked what is offered',
+      message: `${fan} on ${creator} asked about offerings or availability. Please take over.${
+        snippet ? `\n\n"${snippet}"` : ''
+      }`,
+    };
+  }
+  if (event.reason === 'safety_or_verification') {
+    return {
+      title: 'Safety or age check needed',
+      message: `${fan} on ${creator} needs a human review for safety or verification.${
+        snippet ? `\n\n"${snippet}"` : ''
+      }`,
+    };
+  }
+  if (event.reason === 'privacy_request') {
+    return {
+      title: 'Fan asked about stored info',
+      message: `${fan} on ${creator} asked to delete or correct stored information.${
+        snippet ? `\n\n"${snippet}"` : ''
+      }`,
+    };
+  }
+  if (event.reason === 'commercial_request') {
+    return {
+      title: 'Fan ready for upselling',
+      message: `${fan} on ${creator} made a commercial request. AI paused this chat so you can take over.${
         snippet ? `\n\n"${snippet}"` : ''
       }`,
     };

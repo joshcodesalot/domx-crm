@@ -4,7 +4,6 @@ const {
   detectBotCheck,
   detectEscalation,
   detectReadyToUpsell,
-  presetReply,
   replyDelayMs,
   followUpDelayMs,
   latestUnrepliedFanTurn,
@@ -28,15 +27,9 @@ describe('ai warmup detection', () => {
     assert.equal(detectReadyToUpsell('hey babe'), false);
   });
 
-  it('returns language-matched preset replies', () => {
-    assert.equal(
-      presetReply('bist du ein bot?', 'telegram'),
-      "haha nein, ich bin's wirklich was machst du so?"
-    );
-    assert.equal(
-      presetReply('are you real?', 'fansly'),
-      "haha no it's really me what are you up to?"
-    );
+  it('still detects bot checks so the runner can hand them off', () => {
+    assert.equal(detectBotCheck('bist du ein bot?'), true);
+    assert.equal(detectBotCheck('are you real?'), true);
   });
 });
 

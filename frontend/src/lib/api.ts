@@ -92,6 +92,7 @@ export interface Creator {
   lastValidatedAt: string | null;
   marketingEnabled?: boolean;
   aiEnabled?: boolean;
+  aiInfoSheet?: string;
   authRefreshState?: 'active' | 'needs_reauth' | 'disabled';
   accessTokenExpiresAt?: string | null;
   createdAt: string;
@@ -899,6 +900,16 @@ export async function setCreatorAi(
   });
 }
 
+export async function setCreatorAiInfoSheet(
+  creatorId: string,
+  infoSheet: string
+): Promise<{ creator: Creator }> {
+  return request<{ creator: Creator }>(`/api/creators/${creatorId}/ai-info-sheet`, {
+    method: 'PATCH',
+    body: JSON.stringify({ infoSheet }),
+  });
+}
+
 export interface AiWarmupConversation {
   id: string;
   creatorId: string;
@@ -909,6 +920,9 @@ export interface AiWarmupConversation {
   paused: boolean;
   pauseReason: string | null;
   presetSent: boolean;
+  horniness: number | null;
+  readiness: number | null;
+  scoresUpdatedAt: string | null;
 }
 
 export interface AiWarmupEscalation {

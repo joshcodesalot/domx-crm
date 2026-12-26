@@ -4,7 +4,6 @@ const {
   detectBotCheck,
   detectEscalation,
   detectReadyToUpsell,
-  presetReply,
   replyDelayMs,
   followUpDelayMs,
   latestUnrepliedFanTurn,
@@ -119,32 +118,6 @@ async function processTurn(job, deps = defaultDeps()) {
 
   const fanText = turn.text || job.text || '';
 
-  if (detectBotCheck(fanText)) {
-    if (conversation.presetSent) {
-      return pauseAndEscalate({
-        conversation,
-        creator,
-        reason: 'bot_check_repeat',
-        fanMessage: fanText,
-        inboundId: turn.inboundId,
-        deps,
-      });
-    }
-    const delay = replyDelayMs(fanText, deps.random);
-    await deps.platformApi.showTyping(job.platform, job.creatorId, job.chatId, true);
-    await deps.sleep(delay);
-    const latest = await deps.platformApi.loadThread(job.platform, job.creatorId, job.chatId);
-    if (!latestUnrepliedFanTurn(latest.messages)) {
-      await deps.platformApi.showTyping(job.platform, job.creatorId, job.chatId, false);
-      return { action: 'skip', reason: 'human_replied' };
-    }
-    const preset = presetReply(fanText, job.platform);
-    await deps.platformApi.sendText(job.platform, job.creatorId, job.chatId, preset, latest);
-    await deps.platformApi.markRead(job.platform, job.creatorId, job.chatId, latest);
-    await deps.store.markProcessed(conversation.id, turn.inboundId, { presetSent: true });
-    return { action: 'preset', text: preset };
-  }
-
   if (detectReadyToUpsell(fanText)) {
     return pauseAndEscalate({
       conversation,
@@ -173,68 +146,82 @@ async function processTurn(job, deps = defaultDeps()) {
     fanNotes: thread.notes,
     fanNickname: thread.nickname,
     platform: job.platform,
+    infoSheet: creator.aiInfoSheet || '',
   });
 
-  if (generated.readyToUpsell) {
-    return pauseAndEscalate({
-      conversation,
-      creator,
-      reason: 'ready_to_upsell',
-      fanMessage: fanText,
-      inboundId: turn.inboundId,
-      deps,
+  if (typeof deps.store.updateScores === 'function') {
+    await deps.store.updateScores(conversation.id, {
+      horniness: generated.horniness,
+      readiness: generated.readiness,
     });
   }
 
-  const delay = replyDelayMs(fanText, deps.random);
-  await deps.platformApi.showTyping(job.platform, job.creatorId, job.chatId, true);
-  await deps.sleep(delay);
+  const authenticityHit = detectBotCheck(fanText);
+  const handoffReason = generated.readyToUpsell
+    ? 'ready_to_upsell'
+    : generated.needsHumanHandoff
+      ? generated.handoffReason || 'other'
+      : authenticityHit
+        ? 'authenticity_question'
+        : '';
 
-  const latest = await deps.platformApi.loadThread(job.platform, job.creatorId, job.chatId);
-  const latestTurn = latestUnrepliedFanTurn(latest.messages);
-  if (!latestTurn) {
-    await deps.platformApi.showTyping(job.platform, job.creatorId, job.chatId, false);
-    return { action: 'skip', reason: 'human_replied' };
+  if (!generated.reply && !handoffReason) {
+    return { action: 'skip', reason: 'empty_reply' };
   }
 
-  await deps.platformApi.sendText(
-    job.platform,
-    job.creatorId,
-    job.chatId,
-    generated.reply,
-    latest
-  );
+  let latest = thread;
+  let latestTurn = turn;
+  if (generated.reply) {
+    const delay = replyDelayMs(fanText, deps.random);
+    await deps.platformApi.showTyping(job.platform, job.creatorId, job.chatId, true);
+    await deps.sleep(delay);
 
-  if (generated.followUp) {
-    await deps.sleep(followUpDelayMs(deps.random));
-    const current = await deps.store.getConversation(
-      job.creatorId,
+    latest = await deps.platformApi.loadThread(job.platform, job.creatorId, job.chatId);
+    latestTurn = latestUnrepliedFanTurn(latest.messages);
+    if (!latestTurn) {
+      await deps.platformApi.showTyping(job.platform, job.creatorId, job.chatId, false);
+      return { action: 'skip', reason: 'human_replied' };
+    }
+
+    await deps.platformApi.sendText(
       job.platform,
-      job.chatId
-    );
-    const afterFirst = await deps.platformApi.loadThread(
-      job.platform,
       job.creatorId,
-      job.chatId
+      job.chatId,
+      generated.reply,
+      latest
     );
-    const last = afterFirst.messages[afterFirst.messages.length - 1];
-    if (!current?.paused && last?.role === 'assistant') {
-      await deps.platformApi.sendText(
+
+    if (generated.followUp) {
+      await deps.sleep(followUpDelayMs(deps.random));
+      const current = await deps.store.getConversation(
+        job.creatorId,
+        job.platform,
+        job.chatId
+      );
+      const afterFirst = await deps.platformApi.loadThread(
         job.platform,
         job.creatorId,
-        job.chatId,
-        generated.followUp,
-        afterFirst
+        job.chatId
       );
+      const last = afterFirst.messages[afterFirst.messages.length - 1];
+      if (!current?.paused && last?.role === 'assistant') {
+        await deps.platformApi.sendText(
+          job.platform,
+          job.creatorId,
+          job.chatId,
+          generated.followUp,
+          afterFirst
+        );
+      }
     }
-  }
 
-  const afterSend = await deps.platformApi.loadThread(
-    job.platform,
-    job.creatorId,
-    job.chatId
-  );
-  await deps.platformApi.markRead(job.platform, job.creatorId, job.chatId, afterSend);
+    const afterSend = await deps.platformApi.loadThread(
+      job.platform,
+      job.creatorId,
+      job.chatId
+    );
+    await deps.platformApi.markRead(job.platform, job.creatorId, job.chatId, afterSend);
+  }
 
   if (generated.notes) {
     const merged = deps.mergeFanNotes(latest.notes, generated.notes);
@@ -251,6 +238,17 @@ async function processTurn(job, deps = defaultDeps()) {
         console.warn('[ai-warmup] note save failed:', err.message || err);
       }
     }
+  }
+
+  if (handoffReason) {
+    return pauseAndEscalate({
+      conversation,
+      creator,
+      reason: handoffReason,
+      fanMessage: fanText,
+      inboundId: latestTurn.inboundId || turn.inboundId,
+      deps,
+    });
   }
 
   await deps.store.markProcessed(conversation.id, latestTurn.inboundId || turn.inboundId);

@@ -8,6 +8,7 @@ import {
   Trash2,
   Users,
   Globe,
+  FileText,
 } from 'lucide-react';
 import AppLayout from '@/components/AppLayout';
 import AddCreatorModal from '@/components/AddCreatorModal';
@@ -15,6 +16,7 @@ import AssignCreatorStaffModal from '@/components/AssignCreatorStaffModal';
 import CreatorAvatar from '@/components/CreatorAvatar';
 import PlatformIcon from '@/components/PlatformIcon';
 import EditCreatorProxyModal from '@/components/EditCreatorProxyModal';
+import EditCreatorInfoSheetModal from '@/components/EditCreatorInfoSheetModal';
 import RemoveCreatorModal from '@/components/RemoveCreatorModal';
 import RenameCreatorModal from '@/components/RenameCreatorModal';
 import { useAuth } from '@/context/AuthContext';
@@ -72,6 +74,7 @@ export default function ManageCreators() {
   const [staffTarget, setStaffTarget] = useState<Creator | null>(null);
   const [renameTarget, setRenameTarget] = useState<Creator | null>(null);
   const [proxyTarget, setProxyTarget] = useState<Creator | null>(null);
+  const [infoSheetTarget, setInfoSheetTarget] = useState<Creator | null>(null);
   const [refreshingIconId, setRefreshingIconId] = useState<string | null>(null);
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
@@ -518,6 +521,14 @@ export default function ManageCreators() {
                           >
                             <Pencil className="w-4 h-4" />
                           </button>
+                          <button
+                            type="button"
+                            className="p-1.5 text-gray-400 hover:text-violet-500 dark:hover:text-violet-400 rounded-md hover:bg-violet-50 dark:hover:bg-violet-900/20 transition-colors"
+                            title="Edit AI info sheet"
+                            onClick={() => setInfoSheetTarget(creator)}
+                          >
+                            <FileText className="w-4 h-4" />
+                          </button>
                           {creator.platform !== 'telegram' && (
                           <button
                             type="button"
@@ -593,6 +604,16 @@ export default function ManageCreators() {
         <EditCreatorProxyModal
           creator={proxyTarget}
           onClose={() => setProxyTarget(null)}
+          onSaved={loadCreators}
+        />
+      )}
+
+      {infoSheetTarget && (
+        <EditCreatorInfoSheetModal
+          creatorId={infoSheetTarget.id}
+          creatorName={infoSheetTarget.displayName}
+          currentInfoSheet={infoSheetTarget.aiInfoSheet || ''}
+          onClose={() => setInfoSheetTarget(null)}
           onSaved={loadCreators}
         />
       )}

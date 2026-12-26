@@ -206,31 +206,58 @@ describe('suggest reply generation', () => {
 });
 
 describe('warmup reply generation', () => {
-  it('asks for a rapport-only warmup JSON object', () => {
+  it('asks for the v4 warmup JSON object and includes the info sheet', () => {
     const input = buildWarmupInput({
       messages: [{ role: 'user', content: 'hey' }],
       fanNotes: 'likes teasing',
       platform: '4based',
+      infoSheet: 'Speaks softly. Offers online sessions only.',
     });
-    assert.match(input[0].content, /Never upsell/);
+    assert.match(input[0].content, /needsHumanHandoff/);
+    assert.match(input[0].content, /horniness/);
+    assert.match(input[0].content, /Do not impersonate a human/);
     assert.match(input[1].content, /Platform: 4based/);
     assert.match(input[1].content, /likes teasing/);
+    assert.match(input[1].content, /Speaks softly/);
   });
 
-  it('parses optional follow-up and readyToUpsell', () => {
+  it('tells the model not to invent a profile when the info sheet is empty', () => {
+    const input = buildWarmupInput({
+      messages: [{ role: 'user', content: 'hey' }],
+      platform: 'telegram',
+    });
+    assert.match(input[1].content, /Creator info sheet: \(none provided\)/);
+    assert.match(input[1].content, /Do not invent a creator profile/);
+  });
+
+  it('parses optional follow-up, handoff flags, and scores', () => {
     assert.deepEqual(
-      parseWarmup('{"reply":"hey","followUp":"you up?","notes":"Age: 29","readyToUpsell":false}'),
+      parseWarmup(
+        '{"reply":"hey","followUp":"you up?","notes":"Age: 29","readyToUpsell":false,"needsHumanHandoff":false,"handoffReason":"","horniness":4,"readiness":3}'
+      ),
       {
         reply: 'hey',
         followUp: 'you up?',
         notes: 'Age: 29',
         readyToUpsell: false,
+        needsHumanHandoff: false,
+        handoffReason: '',
+        horniness: 4,
+        readiness: 3,
       }
     );
     assert.equal(
       parseWarmup('{"reply":"","followUp":"","notes":"","readyToUpsell":true}').readyToUpsell,
       true
     );
+    const handoff = parseWarmup(
+      '{"reply":"","followUp":"","notes":"","readyToUpsell":false,"needsHumanHandoff":true,"handoffReason":"session_inquiry"}'
+    );
+    assert.equal(handoff.needsHumanHandoff, true);
+    assert.equal(handoff.handoffReason, 'session_inquiry');
+    assert.equal(parseWarmup('{"reply":"hey","horniness":99,"readiness":-4}').horniness, 10);
+    assert.equal(parseWarmup('{"reply":"hey","horniness":99,"readiness":-4}').readiness, 0);
+    assert.equal(parseWarmup('{"reply":"hey"}').horniness, null);
   });
 
   it('returns a generated warmup reply', async () => {
