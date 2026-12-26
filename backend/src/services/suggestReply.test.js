@@ -8,8 +8,11 @@ const {
   looksGerman,
   normalizeMessages,
   parseSuggestions,
+  parseWarmup,
   buildSuggestInput,
+  buildWarmupInput,
   suggestReply,
+  generateWarmupReply,
 } = require('./suggestReply');
 
 describe('suggest reply history', () => {
@@ -199,5 +202,46 @@ describe('suggest reply generation', () => {
     assert.equal(source.includes('germanTranslator'), false);
     assert.equal(source.includes('translateToGerman'), false);
     assert.equal(source.includes('translateProposedMessage'), false);
+  });
+});
+
+describe('warmup reply generation', () => {
+  it('asks for a rapport-only warmup JSON object', () => {
+    const input = buildWarmupInput({
+      messages: [{ role: 'user', content: 'hey' }],
+      fanNotes: 'likes teasing',
+      platform: '4based',
+    });
+    assert.match(input[0].content, /Never upsell/);
+    assert.match(input[1].content, /Platform: 4based/);
+    assert.match(input[1].content, /likes teasing/);
+  });
+
+  it('parses optional follow-up and readyToUpsell', () => {
+    assert.deepEqual(
+      parseWarmup('{"reply":"hey","followUp":"you up?","notes":"Age: 29","readyToUpsell":false}'),
+      {
+        reply: 'hey',
+        followUp: 'you up?',
+        notes: 'Age: 29',
+        readyToUpsell: false,
+      }
+    );
+    assert.equal(
+      parseWarmup('{"reply":"","followUp":"","notes":"","readyToUpsell":true}').readyToUpsell,
+      true
+    );
+  });
+
+  it('returns a generated warmup reply', async () => {
+    const result = await generateWarmupReply({
+      messages: [{ role: 'user', content: 'hey' }],
+      platform: 'telegram',
+      complete: async () => ({
+        outputText: '{"reply":"hey you","followUp":"","notes":"","readyToUpsell":false}',
+      }),
+    });
+    assert.equal(result.reply, 'hey you');
+    assert.equal(result.followUp, '');
   });
 });

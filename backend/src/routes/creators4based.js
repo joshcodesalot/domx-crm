@@ -15,6 +15,7 @@ const {
   getUserIdsWithCreatorAccess,
 } = require('../services/creatorAccess');
 const fourBasedClient = require('../services/fourBasedClient');
+const { pauseOnHumanSend } = require('../services/aiWarmupRunner');
 const {
   scheduleHistoryArchive,
   scheduleSentArchive,
@@ -1950,6 +1951,7 @@ router.post(
           priceNet: Number(priceCoins) > 0 ? Number(priceCoins) / 121 : null,
           currency: 'USD',
         });
+        void pauseOnHumanSend(id, '4based', chatId);
         return res.status(201).json({
           message: result.message,
           fileStack: result.fileStack,
@@ -1975,6 +1977,7 @@ router.post(
           englishDraft,
           chatter: req.user,
         });
+        void pauseOnHumanSend(id, '4based', chatId);
         return res.status(201).json({ message: sent, localId: resolvedLocalId });
       }
 
@@ -1997,6 +2000,7 @@ router.post(
         englishDraft,
         chatter: req.user,
       });
+      void pauseOnHumanSend(id, '4based', chatId);
       return res.status(201).json({ message: sent, localId: resolvedLocalId });
     } catch (err) {
       return handleFourBasedError(res, err, 'Send 4based message error:');

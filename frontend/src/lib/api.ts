@@ -91,6 +91,7 @@ export interface Creator {
   hasCustomProxy?: boolean;
   lastValidatedAt: string | null;
   marketingEnabled?: boolean;
+  aiEnabled?: boolean;
   authRefreshState?: 'active' | 'needs_reauth' | 'disabled';
   accessTokenExpiresAt?: string | null;
   createdAt: string;
@@ -885,6 +886,77 @@ export async function setCreatorMarketing(
   return request<{ creator: Creator }>(`/api/creators/${creatorId}/marketing`, {
     method: 'PATCH',
     body: JSON.stringify({ enabled }),
+  });
+}
+
+export async function setCreatorAi(
+  creatorId: string,
+  enabled: boolean
+): Promise<{ creator: Creator }> {
+  return request<{ creator: Creator }>(`/api/creators/${creatorId}/ai`, {
+    method: 'PATCH',
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export interface AiWarmupConversation {
+  id: string;
+  creatorId: string;
+  platform: string;
+  chatId: string;
+  fanId: string;
+  fanLabel: string;
+  paused: boolean;
+  pauseReason: string | null;
+  presetSent: boolean;
+}
+
+export interface AiWarmupEscalation {
+  id: string;
+  conversationId: string;
+  creatorId: string;
+  platform: string;
+  chatId: string;
+  fanId: string;
+  fanLabel: string;
+  creatorName: string;
+  reason: string;
+  fanMessage: string;
+  status: 'open' | 'resolved';
+  createdAt: string;
+}
+
+export async function getAiWarmupConversation(
+  creatorId: string,
+  platform: string,
+  chatId: string
+): Promise<{ conversation: AiWarmupConversation | null; aiEnabled: boolean }> {
+  const params = new URLSearchParams({ creatorId, platform, chatId });
+  return request(`/api/ai-warmup/conversation?${params.toString()}`);
+}
+
+export async function resumeAiWarmupConversation(
+  creatorId: string,
+  platform: string,
+  chatId: string
+): Promise<{ conversation: AiWarmupConversation }> {
+  return request('/api/ai-warmup/resume', {
+    method: 'POST',
+    body: JSON.stringify({ creatorId, platform, chatId }),
+  });
+}
+
+export async function listOpenAiWarmupEscalations(): Promise<{
+  escalations: AiWarmupEscalation[];
+}> {
+  return request('/api/ai-warmup/escalations');
+}
+
+export async function resolveAiWarmupEscalation(
+  escalationId: string
+): Promise<{ ok: boolean }> {
+  return request(`/api/ai-warmup/escalations/${encodeURIComponent(escalationId)}/resolve`, {
+    method: 'POST',
   });
 }
 

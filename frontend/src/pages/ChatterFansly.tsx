@@ -7,6 +7,7 @@ import FanslyFanPanel from '@/components/fansly/FanslyFanPanel';
 import FanslyKindBadge from '@/components/fansly/FanslyKindBadge';
 import QuickEmojiBar from '@/components/QuickEmojiBar';
 import SuggestReplyToolbarButton from '@/components/suggest/SuggestReplyToolbarButton';
+import AiWarmupChatBadge from '@/components/ai/AiWarmupChatBadge';
 import FittedMediaPlayer from '@/components/FittedMediaPlayer';
 import VaultMediaLightbox from '@/components/VaultMediaLightbox';
 import { useAuth } from '@/context/AuthContext';
@@ -15,7 +16,7 @@ import { useCreatorLive } from '@/context/CreatorLiveContext';
 import { useSyncedDrawer } from '@/context/ShellContext';
 import { useAutoGrowTextarea } from '@/hooks/useAutoGrowTextarea';
 import { usePollEnabled } from '@/hooks/useDocumentVisible';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import fanslyIcon from '@/assets/fansly.svg';
 import {
   createMessagingDashboardEntry,
@@ -479,6 +480,7 @@ export default function ChatterFansly() {
   const { user } = useAuth();
   const confirm = useConfirm();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
   const pollEnabled = usePollEnabled(location.pathname === '/chatter/fansly');
   const { creators, creatorsLoading, creatorsError, badgesByCreatorId, refreshBadges } = useCreatorLive({
     platform: 'fansly',
@@ -594,13 +596,20 @@ export default function ChatterFansly() {
   useEffect(() => {
     setSelectedCreatorId((prev) => {
       const requested = readOpenChat(location.state);
+      const queryCreatorId = searchParams.get('creatorId') || '';
+      if (
+        queryCreatorId &&
+        creators.some((creator) => creator.id === queryCreatorId)
+      ) {
+        return queryCreatorId;
+      }
       if (!prev && requested && creators.some((creator) => creator.id === requested.creatorId)) {
         return requested.creatorId;
       }
       if (prev && creators.some((creator) => creator.id === prev)) return prev;
       return creators[0]?.id || null;
     });
-  }, [creators, location.state]);
+  }, [creators, location.state, searchParams]);
 
   const selectedCreator = useMemo(
     () => creators.find((creator) => creator.id === selectedCreatorId) || null,
@@ -839,6 +848,16 @@ export default function ChatterFansly() {
   }, [location.state, selectedCreatorId]);
 
   useEffect(() => {
+    const queryGroupId = searchParams.get('groupId') || '';
+    const queryCreatorId = searchParams.get('creatorId') || '';
+    if (
+      queryGroupId &&
+      queryCreatorId &&
+      selectedCreatorId === queryCreatorId
+    ) {
+      setSelectedGroupId(queryGroupId);
+      return;
+    }
     const requested = readOpenChat(location.state);
     if (!requested || selectedCreatorId !== requested.creatorId) return;
     const key = `${requested.creatorId}:${requested.fanAccountId}`;
@@ -871,7 +890,7 @@ export default function ChatterFansly() {
       cancelled = true;
       if (openChatKeyRef.current === key) openChatKeyRef.current = null;
     };
-  }, [location.state, selectedCreatorId]);
+  }, [location.state, searchParams, selectedCreatorId]);
 
   const loadThread = useCallback(async () => {
     if (!selectedCreatorId || !selectedGroupId) {
@@ -2044,15 +2063,22 @@ export default function ChatterFansly() {
                   onInsert={(emoji) => setDraft((d) => d + emoji)}
                   trailing={
                     selectedCreatorId ? (
-                      <SuggestReplyToolbarButton
-                        creatorId={selectedCreatorId}
-                        platform="fansly"
-                        disabled={sending || orderedMessages.length === 0}
-                        getMessages={getSuggestMessages}
-                        getFanNotes={getSuggestFanNotes}
-                        fanNickname={fanNickname.trim() || null}
-                        onApply={(text) => setDraft(text)}
-                      />
+                      <div className="flex items-center gap-0.5">
+                        <AiWarmupChatBadge
+                          creatorId={selectedCreatorId}
+                          platform="fansly"
+                          chatId={selectedGroupId}
+                        />
+                        <SuggestReplyToolbarButton
+                          creatorId={selectedCreatorId}
+                          platform="fansly"
+                          disabled={sending || orderedMessages.length === 0}
+                          getMessages={getSuggestMessages}
+                          getFanNotes={getSuggestFanNotes}
+                          fanNickname={fanNickname.trim() || null}
+                          onApply={(text) => setDraft(text)}
+                        />
+                      </div>
                     ) : null
                   }
                 />

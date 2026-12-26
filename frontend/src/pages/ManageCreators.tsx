@@ -28,6 +28,7 @@ import {
   refreshMaloumAvatar,
   verifyMaloumSession,
   setCreatorMarketing,
+  setCreatorAi,
   type Creator,
   type FanslyTwofaRequired,
 } from '@/lib/api';
@@ -75,10 +76,11 @@ export default function ManageCreators() {
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
   const [marketingId, setMarketingId] = useState<string | null>(null);
+  const [aiId, setAiId] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
 
   const canManage = hasPermission('creators.manage');
-  const columnCount = canManage ? 6 : 5;
+  const columnCount = canManage ? 7 : 5;
 
   const loadCreators = useCallback(async () => {
     const { creators: list } = await getCreators();
@@ -222,6 +224,22 @@ export default function ManageCreators() {
     }
   }
 
+  async function handleAiToggle(creator: Creator) {
+    const enabled = !creator.aiEnabled;
+    setAiId(creator.id);
+    setError(null);
+    try {
+      const { creator: updated } = await setCreatorAi(creator.id, enabled);
+      setCreators((current) =>
+        current.map((item) => (item.id === updated.id ? { ...item, ...updated } : item))
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update AI');
+    } finally {
+      setAiId(null);
+    }
+  }
+
   async function handleRemoveConfirm() {
     if (!removeTarget) return;
 
@@ -297,6 +315,11 @@ export default function ManageCreators() {
                 {canManage && (
                   <th className="text-left px-4 py-3 font-medium text-gray-500 dark:text-gray-400">
                     Marketing
+                  </th>
+                )}
+                {canManage && (
+                  <th className="text-left px-4 py-3 font-medium text-gray-500 dark:text-gray-400">
+                    AI
                   </th>
                 )}
                 {canManage && (
@@ -396,6 +419,33 @@ export default function ManageCreators() {
                           <span
                             className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
                               creator.marketingEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </button>
+                      </td>
+                    )}
+                    {canManage && (
+                      <td className="px-4 py-3">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={Boolean(creator.aiEnabled)}
+                          disabled={aiId === creator.id}
+                          title={
+                            creator.aiEnabled
+                              ? 'AI warmup is on for this creator'
+                              : 'AI warmup is off for this creator'
+                          }
+                          onClick={() => void handleAiToggle(creator)}
+                          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:opacity-40 ${
+                            creator.aiEnabled
+                              ? 'bg-brand-600'
+                              : 'bg-gray-200 dark:bg-white/15'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                              creator.aiEnabled ? 'translate-x-4' : 'translate-x-0.5'
                             }`}
                           />
                         </button>

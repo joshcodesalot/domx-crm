@@ -204,6 +204,12 @@ function subscribeUpdates(creatorId, client) {
       peerId,
       messageId,
     });
+    try {
+      const { handleTelegramInbound } = require('./aiWarmupRunner');
+      handleTelegramInbound(creatorId, msg);
+    } catch (err) {
+      console.warn('[ai-warmup] telegram inbound hook failed:', err.message || err);
+    }
     const mediaInfo = mediaPlaceholder(msg.media);
     const destruct = describeSelfDestruct(msg);
     if (

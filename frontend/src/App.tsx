@@ -14,6 +14,7 @@ import ChangePassword from '@/pages/ChangePassword';
 import Login from '@/pages/Login';
 import SetupOwner from '@/pages/SetupOwner';
 import ModerationAlertsListener from '@/components/ModerationAlertsListener';
+import AiEscalationListener from '@/components/AiEscalationListener';
 import ActivityHeartbeatListener from '@/components/ActivityHeartbeatListener';
 import { ShellProvider } from '@/context/ShellContext';
 import { homePath } from '@/lib/homePath';
@@ -315,6 +316,7 @@ function AppRoutes() {
             <PersistentMessagePro4BasedPanel />
             <PersistentMessageProTelegramPanel />
             <ModerationAlertsListener />
+            <AiEscalationListener />
             <ActivityHeartbeatListener />
             <Routes>
               <Route path="/login" element={<Login />} />

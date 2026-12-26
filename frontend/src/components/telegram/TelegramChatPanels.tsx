@@ -41,6 +41,7 @@ import VaultMediaLightbox from '@/components/VaultMediaLightbox';
 import { useSyncedDrawer } from '@/context/ShellContext';
 import ScriptToolbarButton from '@/components/scripts/ScriptToolbarButton';
 import SuggestReplyToolbarButton from '@/components/suggest/SuggestReplyToolbarButton';
+import AiWarmupChatBadge from '@/components/ai/AiWarmupChatBadge';
 import TelegramFanPanel from '@/components/telegram/TelegramFanPanel';
 import TelegramReactionPicker, {
   applyOptimisticReactions,
@@ -2913,6 +2914,11 @@ export function TelegramChatThread({
           onInsert={(emoji) => setDraft((d) => d + emoji)}
           trailing={
             <div className="flex items-center gap-0.5">
+              <AiWarmupChatBadge
+                creatorId={creatorId}
+                platform="telegram"
+                chatId={peerId}
+              />
               <SuggestReplyToolbarButton
                 creatorId={creatorId}
                 platform="telegram"

@@ -72,6 +72,7 @@ const translateRoutes = require('./routes/translate');
 const translatorRoutes = require('./routes/translator');
 const translateToEnglishRoutes = require('./routes/translateToEnglish');
 const suggestReplyRoutes = require('./routes/suggestReply');
+const aiWarmupRoutes = require('./routes/aiWarmup');
 const eventsRoutes = require('./routes/events');
 const moderationRoutes = require('./routes/moderation');
 const activityRoutes = require('./routes/activity');
@@ -196,6 +197,7 @@ app.use('/api/translate-to-german', translateRoutes);
 app.use('/api/translator', translatorRoutes);
 app.use('/api/translate-to-english', translateToEnglishRoutes);
 app.use('/api/suggest-reply', suggestReplyRoutes);
+app.use('/api/ai-warmup', aiWarmupRoutes);
 app.use('/api/events', eventsRoutes);
 app.use('/api/moderation', moderationRoutes);
 app.use('/api/activity', activityRoutes);
@@ -248,6 +250,8 @@ function startInProcessWorkers() {
   startFourBasedSocketManager();
   const { startTelegramManager } = require('./services/telegramWorker');
   void startTelegramManager();
+  const { startAiWarmupRunner } = require('./services/aiWarmupRunner');
+  startAiWarmupRunner();
   const {
     resumeRunningJobs: resumeMaloumFanScrapeJobs,
   } = require('./services/maloumFanScrapeRunner');

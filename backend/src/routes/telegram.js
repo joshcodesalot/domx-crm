@@ -9,6 +9,7 @@ const { authenticate } = require('../middleware/auth');
 const { requirePermission } = require('../middleware/authorize');
 const { userCanAccessCreator } = require('../services/creatorAccess');
 const { applyModeration } = require('../services/contentModeration');
+const { pauseOnHumanSend } = require('../services/aiWarmupRunner');
 const {
   TelegramWorkerError,
   describeError,
@@ -782,6 +783,7 @@ router.post(
           englishDraft: typeof englishText === 'string' ? englishText : '',
           chatter: req.user,
         });
+        void pauseOnHumanSend(id, 'telegram', peerId);
         return res.status(201).json({
           message: visible,
           messages: [visible],
@@ -820,6 +822,7 @@ router.post(
         englishDraft: typeof englishText === 'string' ? englishText : '',
         chatter: req.user,
       });
+      void pauseOnHumanSend(id, 'telegram', peerId);
       return res.status(201).json({
         message: messages[0] || null,
         messages,

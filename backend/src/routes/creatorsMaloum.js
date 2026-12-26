@@ -14,6 +14,7 @@ const {
   decryptAccessToken,
 } = require('../services/maloumAuthTokens');
 const maloumClient = require('../services/maloumClient');
+const { pauseOnHumanSend } = require('../services/aiWarmupRunner');
 const maloumFeedVisibility = require('../services/maloumFeedVisibility');
 const {
   scheduleHistoryArchive,
@@ -1171,6 +1172,7 @@ router.post(
           priceNet: net > 0 ? net : null,
           currency: 'EUR',
         });
+        void pauseOnHumanSend(id, 'maloum', chatId);
         return res.status(201).json({
           messageId,
           message: { _id: messageId },
@@ -1203,6 +1205,7 @@ router.post(
         englishDraft,
         chatter: req.user,
       });
+      void pauseOnHumanSend(id, 'maloum', chatId);
       return res.status(201).json({
         messageId,
         message: { _id: messageId },

@@ -47,6 +47,7 @@ import VaultMediaNoteModal, {
 } from '@/components/VaultMediaNoteModal';
 import ScriptToolbarButton from '@/components/scripts/ScriptToolbarButton';
 import SuggestReplyToolbarButton from '@/components/suggest/SuggestReplyToolbarButton';
+import AiWarmupChatBadge from '@/components/ai/AiWarmupChatBadge';
 import MaloumFanPanel from '@/components/maloum/MaloumFanPanel';
 import maloumIcon from '@/assets/maloum_icon.png';
 import {
@@ -3052,6 +3053,11 @@ export function MaloumChatThread({
           onInsert={(emoji) => setDraft((d) => d + emoji)}
           trailing={
             <div className="flex items-center gap-0.5">
+              <AiWarmupChatBadge
+                creatorId={creatorId}
+                platform="maloum"
+                chatId={chatId}
+              />
               <SuggestReplyToolbarButton
                 creatorId={creatorId}
                 platform="maloum"

@@ -67,6 +67,19 @@ export type StaffSyncEvent =
       type: 'moderation:warned';
       matchedKeyword?: string | null;
       message?: string | null;
+    }
+  | {
+      type: 'ai:escalation';
+      escalationId: string;
+      conversationId?: string;
+      creatorId: string;
+      creatorName?: string | null;
+      platform: string;
+      chatId: string;
+      fanId?: string | null;
+      fanLabel?: string | null;
+      reason: string;
+      fanMessage?: string | null;
     };
 
 export type UpdaterStatus =

@@ -42,6 +42,7 @@ import VaultMediaNoteModal, {
   VaultMediaNoteButton,
 } from '@/components/VaultMediaNoteModal';
 import ScriptToolbarButton from '@/components/scripts/ScriptToolbarButton';
+import AiWarmupChatBadge from '@/components/ai/AiWarmupChatBadge';
 import FourBasedFanPanel from '@/components/fourbased/FourBasedFanPanel';
 import { useAuth } from '@/context/AuthContext';
 import { useAutoGrowTextarea } from '@/hooks/useAutoGrowTextarea';
@@ -3424,6 +3425,11 @@ export function FourBasedChatThread({
           onInsert={(emoji) => setDraft((d) => d + emoji)}
           trailing={
             <div className="flex items-center gap-0.5">
+              <AiWarmupChatBadge
+                creatorId={creatorId}
+                platform="4based"
+                chatId={chatId}
+              />
               <ScriptToolbarButton
                 creatorId={creatorId}
                 platform="4based"

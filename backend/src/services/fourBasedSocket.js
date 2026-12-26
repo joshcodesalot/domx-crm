@@ -128,6 +128,12 @@ function connectCreator(row) {
     }
     const payload = args.length <= 1 ? args[0] : args;
     void relay(eventName, payload);
+    try {
+      const { handleFourBasedInbound } = require('./aiWarmupRunner');
+      handleFourBasedInbound(creatorId, eventName, payload);
+    } catch (err) {
+      console.warn('[ai-warmup] 4based inbound hook failed:', err.message || err);
+    }
   });
 
   connections.set(creatorId, { socket, providerUserId, lastUsed: Date.now() });

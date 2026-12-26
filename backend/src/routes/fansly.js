@@ -16,6 +16,7 @@ const {
 const messagingDashboard = require('./messagingDashboard');
 const fanslyMediaCache = require('../services/fanslyMediaCache');
 const { loadFanslyCreator } = require('../services/platformCreatorSession');
+const { pauseOnHumanSend } = require('../services/aiWarmupRunner');
 const {
   InvalidProxyError,
   customProxyFromBody,
@@ -913,6 +914,7 @@ router.post(
         englishDraft: sentContent,
         chatter: req.user,
       });
+      void pauseOnHumanSend(creator.id, 'fansly', req.params.groupId);
       res.json({ message });
     } catch (err) {
       return handleFanslyError(res, err, 'Send Fansly message error:');
